@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Runity</title>
+<meta name="claude:search" content="Runity is a mobile 3D game engine and editor written in Rust. Create a project in the Hub, add objects and beans to a scene, edit components, write scripts and press Play. Dark, landscape editor with hierarchy, inspector, project and console panels, similar to Unity.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#191919;touch-action:none;overscroll-behavior:none;-webkit-user-select:none;user-select:none}
+canvas{position:fixed;top:0;left:0;width:100vw;height:100vh;height:100dvh;outline:none;touch-action:none}
+/* A phone held upright gets the page turned sideways, so the editor is always landscape. */
+[data-rotated] canvas{width:100vh;width:100dvh;height:100vw;transform-origin:0 0;transform:translateX(100vw) rotate(90deg)}
+#load{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:14px;color:#d2d2d2;font:15px system-ui,sans-serif;background:#383838;text-align:center;padding:20px}
+#load i{width:220px;height:5px;border-radius:3px;background:#222;overflow:hidden}#load b{display:block;height:100%;width:0;background:#3a79bb}
+[data-rotated] #load{transform:rotate(90deg)}
+</style></head><body>
+<canvas id="c"></canvas><div id="load"><strong style="font-size:26px;color:#fff">Runity</strong><i><b id="bar"></b></i><span id="msg">Loading the engine</span></div>
+<script type="module">
+import init, { start } from './runity.js';
+const $ = id => document.getElementById(id);
+const turn = () => document.documentElement.toggleAttribute('data-rotated', matchMedia('(pointer: coarse)').matches && innerHeight > innerWidth);
+turn();
+addEventListener('resize', turn);
+addEventListener('contextmenu', e => e.preventDefault());
+try {
+  const res = await fetch('./runity_bg.wasm');
+  if (!res.ok) throw new Error('The engine file did not load (' + res.status + ').');
+  const size = +res.headers.get('x-size') || SIZE, parts = [], reader = res.body.getReader();
+  for (let got = 0, r; !(r = await reader.read()).done;) { parts.push(r.value); got += r.value.length; $('bar').style.width = Math.min(100, got / size * 100) + '%'; }
+  await init({ module_or_path: await new Blob(parts).arrayBuffer() });
+  await start($('c'));
+  $('load').remove();
+} catch (e) { console.error(e); $('msg').textContent = 'Runity could not start: ' + (e.message || e) + ' It needs a browser with WebGL 2.'; }
+</script></body></html>
