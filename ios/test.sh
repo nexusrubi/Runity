@@ -15,8 +15,8 @@ xcrun simctl launch --console-pty $ID com.snakeengine.editor > $OUT/log.txt 2>&1
 WANT=$(( $(tr -cd ';' <<< "${TAPS:-}" | wc -c) + 1 ))
 [ -n "${TAPS:-}" ] || WANT=0
 # The simulator can take minutes to show the app, so wait for the taps and not for a fixed time.
-left=3
-for i in $(seq -w 60); do
+left=6
+for i in $(seq -w 150); do
   sleep 4; xcrun simctl io $ID screenshot --type=jpeg $OUT/$i.jpg 2>/dev/null
   [ "$(grep -c "^tap" $OUT/log.txt)" -lt $WANT ] || left=$((left - 1))
   [ $left -gt 0 ] || break

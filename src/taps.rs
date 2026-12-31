@@ -2,7 +2,7 @@
 use egui::{Event, Modifiers, PointerButton, RawInput, TouchDeviceId, TouchId, TouchPhase, pos2};
 
 /// Frames between two taps, so that a new screen is laid out before the next one.
-const GAP: u32 = 5;
+const GAP: u32 = 3;
 
 pub struct Taps {
     left: Vec<(f64, f32, f32)>,
