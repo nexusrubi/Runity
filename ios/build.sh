@@ -5,7 +5,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export IPHONEOS_DEPLOYMENT_TARGET=15.0
-if [ "${1:-}" = sim ]; then T=aarch64-apple-ios-sim SDK=iphonesimulator; shift; else T=aarch64-apple-ios SDK=iphoneos; fi
+if [ "${1:-}" = sim ]; then
+  # The simulator runs apps made for the Mac's own kind of processor.
+  [ "$(uname -m)" = arm64 ] && T=aarch64-apple-ios-sim || T=x86_64-apple-ios
+  SDK=iphonesimulator; shift
+else T=aarch64-apple-ios SDK=iphoneos; fi
 rustup target add $T
 cargo build --release --bin snake-engine --target $T "$@"
 APP="target/ios/Snake Engine.app"; rm -rf target/ios; mkdir -p "$APP" dist

@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         kind: [device, sim]
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -23,9 +23,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target/aarch64-apple-ios*
-          key: ios-${{ matrix.kind }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: ios-${{ matrix.kind }}-
+            target/*-apple-ios*
+          key: ios-intel-${{ matrix.kind }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: ios-intel-${{ matrix.kind }}-
       - run: rustup update stable --no-self-update && rustup default stable && xcodebuild -version
       - if: matrix.kind == 'device'
         run: ios/build.sh
