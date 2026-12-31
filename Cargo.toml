@@ -1,6 +1,6 @@
 [package]
 name = "snake-engine"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A touch-first 3D game engine and editor for phones, written in Rust"
 
