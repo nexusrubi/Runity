@@ -58,3 +58,9 @@ private MCP link, so Claude, ChatGPT, Gemini and others can build in your projec
 - Connect: open the app, tap Connect AI, then Create my link, and paste the link into your AI. Anyone with the link can change your projects.
 - The server keeps a copy of the projects you open while the connection is on, so an AI can keep building while the app is closed. Copies are deleted after 90 days without use.
 - After changing Rust code, run `cloudflare/build.sh` to refresh the built files in `cloudflare/src`. Test with `npm test` in `cloudflare/`.
+
+## Website
+
+`docs/` is the website, served by GitHub Pages at https://nexusrubi.github.io/Runity/ (Settings > Pages > Deploy from a branch > `/docs`).
+To release a new Android version, copy the new APK to `docs/snake-engine.apk` and update the version in `docs/index.html`.
+Always sign with the same key, or phones will refuse the update.
