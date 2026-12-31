@@ -47,3 +47,13 @@ Each script lists what it needs at the top.
 | `src/templates.rs` | starter projects and scripts |
 
 The Inter font in `assets/` is under the SIL Open Font License.
+
+## Connect an AI
+
+`cloudflare/` is a small server for Cloudflare Workers (the free plan is enough). It serves the browser version of the app and
+an MCP address, so Claude, ChatGPT, Gemini and others can build in your projects.
+
+- Deploy: import this repository in Workers & Pages with `cloudflare` as the root directory and `npx wrangler deploy` as the deploy command. The project name must match `name` in `cloudflare/wrangler.jsonc`.
+- Connect: open the app, tap Connect AI, turn it on, and paste the private link into your AI. Anyone with the link can change your projects.
+- The server keeps a copy of the projects you open while the connection is on, so an AI can keep building while the app is closed. Copies are deleted after 90 days without use.
+- After changing Rust code, run `cloudflare/build.sh` to refresh the built files in `cloudflare/public` and `cloudflare/src`. Test with `npm test` in `cloudflare/`.

@@ -1,10 +1,13 @@
 //! Snake Engine: a touch-first 3D game engine and editor.
+pub mod ai;
 pub mod app;
 pub mod editor;
 pub mod game;
+pub mod link;
 pub mod mesh;
 pub mod render;
 pub mod scene;
+pub mod script;
 pub mod storage;
 pub mod style;
 pub mod templates;
@@ -24,6 +27,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     if let Some(p) = app.internal_data_path() {
         let _ = storage::DIR.set(p);
     }
+    link::set_android(app.clone());
     let opt = eframe::NativeOptions { android_app: Some(app), depth_buffer: 24, ..Default::default() };
     if let Err(e) = eframe::run_native("Snake Engine", opt, Box::new(|cc| Ok(Box::new(app::App::new(cc))))) {
         log::error!("{e}");

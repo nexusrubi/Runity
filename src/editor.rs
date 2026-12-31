@@ -2,6 +2,7 @@
 use crate::app::{Io, paint_3d};
 use crate::comp;
 use crate::game::{self, Game, Input, Level, Log, ParticleSim, push_log};
+use crate::link::Link;
 use crate::mesh;
 use crate::render::Frame;
 use crate::scene::*;
@@ -40,6 +41,7 @@ enum Win {
     Prefs,
     About,
     AddComp,
+    Ai,
 }
 #[derive(Clone, PartialEq)]
 enum Asset {
@@ -168,6 +170,7 @@ pub struct Editor {
     sim: ParticleSim,
     meshes: HashMap<String, mesh::Mesh>,
     saved: bool,
+    view: Rect,
 }
 
 const TAGS: [&str; 6] = ["Untagged", "Player", "Enemy", "Coin", "MainCamera", "Respawn"];
@@ -220,6 +223,80 @@ impl Editor {
             sim: ParticleSim::default(),
             meshes: HashMap::new(),
             saved: true,
+            view: Rect::NOTHING,
+        }
+    }
+
+    // ---- for the AI connection ----
+
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+    pub fn project(&self) -> &Project {
+        &self.p
+    }
+    pub fn scene_index(&self) -> usize {
+        self.scene
+    }
+    pub fn view_rect(&self) -> Rect {
+        self.view
+    }
+    pub fn store(&mut self) {
+        self.saved = storage::save(self.id, &self.p);
+    }
+    /// Shows a changed project from the server. It can be undone like any other change.
+    pub fn take(&mut self, p: Project) {
+        self.undo.push(std::mem::replace(&mut self.p, p));
+        if self.undo.len() > 50 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.snap = self.p.clone();
+        self.scene = self.scene.min(self.p.scenes.len() - 1);
+        self.script = self.script.min(self.p.scripts.len().saturating_sub(1));
+        self.drag = None;
+        if self.sel.is_some_and(|s| self.get(s).is_none()) {
+            self.sel = None;
+        }
+        self.store();
+    }
+    /// Answers an AI that asks about the running app. None means: take a picture.
+    pub fn live(&mut self, tool: &str, a: &serde_json::Value) -> Result<Option<String>, String> {
+        match tool {
+            "play" => {
+                let on = a["action"] == "play";
+                if on != self.game.is_some() {
+                    self.play();
+                }
+                Ok(Some(if on { "Playing." } else { "Stopped." }.into()))
+            }
+            "get_console" => {
+                let l: Vec<String> = self.all_logs().iter().rev().take(60).rev().map(|l| format!("{}{}{}{}", match l.level { Level::Info => "", Level::Warn => "WARNING ", Level::Error => "ERROR " }, if l.line > 0 { format!("{} line {}: ", l.script, l.line) } else { String::new() }, l.msg, if l.count > 1 { format!(" (x{})", l.count) } else { String::new() })).collect();
+                Ok(Some(format!("{}\n{}", if self.game.is_some() { "The game is playing." } else { "The game is stopped." }, if l.is_empty() { "The console is empty.".into() } else { l.join("\n") })))
+            }
+            "screenshot" => {
+                self.win = None;
+                match a["view"].as_str() {
+                    Some("game") => self.center = Center::Game,
+                    None if self.game.is_some() => self.center = Center::Game,
+                    _ => self.center = Center::Scene,
+                }
+                let f = |k: &str| a[k].as_f64().filter(|v| v.abs() < 1e5).map(|v| v as f32);
+                if let Some([x, y, z]) = a["look_at"].as_array().map(|v| v.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect::<Vec<_>>()).as_deref() {
+                    self.cam.target = Vec3::new(*x, *y, *z);
+                }
+                if let Some(d) = f("distance") {
+                    self.cam.dist = d.clamp(0.5, 400.0);
+                }
+                if let Some(y) = f("yaw") {
+                    self.cam.yaw = y;
+                }
+                if let Some(p) = f("pitch") {
+                    self.cam.pitch = p.clamp(-89.0, 89.0);
+                }
+                Ok(None)
+            }
+            _ => Err(format!("This app does not know {tool}. Update the app.")),
         }
     }
 
@@ -397,7 +474,7 @@ impl Editor {
     // ---- main layout ----
 
     /// Draws the editor. Returns true when the user goes back to the Hub.
-    pub fn ui(&mut self, ui: &mut Ui, io: &mut Io) -> bool {
+    pub fn ui(&mut self, ui: &mut Ui, io: &mut Io, link: &mut Link) -> bool {
         let ctx = ui.ctx().clone();
         let mut exit = false;
         if !ctx.egui_wants_keyboard_input() && self.center != Center::Code {
@@ -437,7 +514,7 @@ impl Editor {
         let card = |m: egui::Margin| egui::Frame::new().fill(BG).corner_radius(11).outer_margin(m);
         if !full {
             ui.painter().rect_filled(ui.max_rect(), 0.0, LINE);
-            egui::Panel::top("bar").exact_size(42.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 5))).show(ui, |ui| exit = self.top_bar(ui, io));
+            egui::Panel::top("bar").exact_size(42.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 5))).show(ui, |ui| exit = self.top_bar(ui, io, link));
             let w = ui.available_width();
             if self.panels[1] && !coding {
                 egui::Panel::right("inspector").show_separator_line(false).default_size((w * 0.26).clamp(236.0, 340.0)).size_range(200.0..=w * 0.45).frame(card(egui::Margin { left: 2, right: 6, top: 0, bottom: 6 })).show(ui, |ui| self.inspector(ui));
@@ -453,6 +530,7 @@ impl Editor {
         let edge = if full { egui::Margin::ZERO } else { egui::Margin { left: 4, right: 4, top: 0, bottom: 6 } };
         egui::CentralPanel::default().frame(card(edge)).show(ui, |ui| {
             let r = ui.max_rect();
+            self.view = r;
             match self.center {
                 Center::Scene => self.scene_view(ui, io),
                 Center::Game => self.game_view(ui, io),
@@ -465,7 +543,7 @@ impl Editor {
                 round_mask(ui.painter(), r, 11.0, LINE);
             }
         });
-        self.windows(&ctx, io);
+        self.windows(&ctx, io, link);
 
         // Record one undo step when an edit is finished, and save it.
         let busy = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
@@ -489,7 +567,7 @@ impl Editor {
     }
 
     /// The one bar at the top: menus, views, play controls, history and panel switches.
-    fn top_bar(&mut self, ui: &mut Ui, io: &mut Io) -> bool {
+    fn top_bar(&mut self, ui: &mut Ui, io: &mut Io, link: &Link) -> bool {
         let r = ui.max_rect();
         let mut exit = false;
         ui.horizontal_centered(|ui| {
@@ -547,7 +625,11 @@ impl Editor {
                     }
                 });
             }
-            if ui.available_width() > 90.0 {
+            if let Some((c, t)) = link.status(ui.input(|i| i.time)).filter(|_| ui.available_width() > 70.0) {
+                if ui.add(egui::Label::new(RichText::new(t).size(11.0).color(c)).truncate().sense(Sense::click())).clicked() {
+                    self.win = Some(Win::Ai);
+                }
+            } else if ui.available_width() > 90.0 {
                 let t = if self.saved { "Saved" } else { "Not saved" };
                 ui.label(RichText::new(t).size(11.0).color(if self.saved { DIM } else { RED }));
             }
@@ -684,6 +766,9 @@ impl Editor {
                 }
             });
             ui.menu_button("Help", |ui| {
+                if item(ui, "Connect AI") {
+                    self.win = Some(Win::Ai);
+                }
                 if item(ui, "Scripting Reference") {
                     self.win = Some(Win::Api);
                 }
@@ -2115,7 +2200,7 @@ impl Editor {
 
     // ---- floating windows ----
 
-    fn windows(&mut self, ctx: &egui::Context, io: &mut Io) {
+    fn windows(&mut self, ctx: &egui::Context, io: &mut Io, link: &mut Link) {
         let Some(w) = self.win else { return };
         let mut open = true;
         let title = match w {
@@ -2126,6 +2211,7 @@ impl Editor {
             Win::Prefs => "Preferences",
             Win::About => "About Snake Engine",
             Win::AddComp => "Add Component",
+            Win::Ai => "Connect AI",
         };
         let size = ctx.content_rect().size();
         egui::Window::new(title).open(&mut open).collapsible(false).default_pos(pos2(size.x * 0.32, 50.0)).default_width((size.x * 0.36).max(280.0)).max_height(size.y - 110.0).vscroll(true).show(ctx, |ui| {
@@ -2237,6 +2323,7 @@ impl Editor {
                         ui.label("A mobile 3D game engine written in Rust.");
                     });
                 }
+                Win::Ai => link.panel(ui),
                 Win::AddComp => {
                     ui.add(egui::TextEdit::singleline(&mut self.comp_search).hint_text("Search").desired_width(f32::INFINITY));
                     let q = self.comp_search.to_lowercase();

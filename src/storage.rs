@@ -63,4 +63,5 @@ pub fn save(id: u32, p: &Project) -> bool {
 }
 pub fn delete(id: u32) {
     back::remove(&format!("project-{id}"));
+    back::remove(&format!("ai-{id}"));
 }

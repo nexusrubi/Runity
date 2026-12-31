@@ -1,5 +1,6 @@
 //! Application shell: the Hub, input handling and the built-in touch keyboard.
 use crate::editor::Editor;
+use crate::link::Link;
 use crate::render::{Frame, Renderer};
 use crate::style::*;
 use crate::{storage, templates};
@@ -161,6 +162,7 @@ impl Keyboard {
 enum Page {
     Projects,
     New,
+    Ai,
     Learn,
 }
 const KINDS: [Icon; 5] = [Icon::Cube, Icon::Terrain, Icon::Camera, Icon::Material, Icon::Body];
@@ -183,6 +185,7 @@ pub struct App {
     hub: Hub,
     editor: Option<Editor>,
     logo: egui::TextureHandle,
+    link: Link,
     settle: u8,
 }
 
@@ -204,7 +207,7 @@ impl App {
         let mut io = Io { gl, zoom_pref: 1.0, touch: cfg!(target_os = "android"), ..Default::default() };
         io.keyboard.enabled = io.touch;
         let hub = Hub { thumbs: Default::default(), page: Page::Projects, list: storage::list(), pick: 1, name: "My Game".into(), search: String::new(), rename: None, delete: None, preview: None, error: String::new() };
-        Self { io, hub, editor: None, logo, settle: 4 }
+        Self { io, hub, editor: None, logo, link: Link::new(), settle: 4 }
     }
 
     fn open(&mut self, id: u32) {
@@ -227,7 +230,7 @@ impl App {
                 ui.painter().text(r.min + vec2(50.0, 21.0), Align2::LEFT_TOP, "ENGINE", FontId::proportional(13.0), ACCENT);
             }
             ui.add_space(12.0);
-            for (p, t, i) in [(Page::Projects, "Projects", Icon::Folder), (Page::New, "New project", Icon::Plus), (Page::Learn, "Learn", Icon::Book)] {
+            for (p, t, i) in [(Page::Projects, "Projects", Icon::Folder), (Page::New, "New project", Icon::Plus), (Page::Ai, "Connect AI", Icon::Globe), (Page::Learn, "Learn", Icon::Book)] {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
                 let on = h.page == p;
                 if on || resp.hovered() {
@@ -407,6 +410,11 @@ impl App {
                     });
                 });
             }
+            Page::Ai => {
+                ui.label(RichText::new("Connect AI").size(24.0).color(Color32::WHITE));
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.link.panel(ui));
+            }
             Page::Learn => {
                 ui.label(RichText::new("Learn").size(24.0).color(Color32::WHITE));
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -496,9 +504,17 @@ impl eframe::App for App {
             ui.new_child(egui::UiBuilder::new().max_rect(r))
         };
         self.io.keyboard.ui(ui);
+        self.link.tick(&ctx, self.editor.as_mut(), &mut self.hub.list);
+        if let Some(id) = self.link.open.take() {
+            if let Some(e) = &mut self.editor {
+                e.store();
+            }
+            self.open(id);
+        }
+        self.link.picture(&ctx, self.editor.as_ref(), &self.io);
         match &mut self.editor {
             Some(e) => {
-                if e.ui(ui, &mut self.io) {
+                if e.ui(ui, &mut self.io, &mut self.link) {
                     self.editor = None;
                     self.hub.list = storage::list();
                     self.hub.thumbs.clear();

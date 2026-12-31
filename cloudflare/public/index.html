@@ -23,7 +23,7 @@ addEventListener('contextmenu', e => e.preventDefault());
 try {
   const res = await fetch('./snake_bg.wasm');
   if (!res.ok) throw new Error('The engine file did not load (' + res.status + ').');
-  const size = +res.headers.get('x-size') || 9793177, parts = [], reader = res.body.getReader();
+  const size = +res.headers.get('x-size') || 10076210, parts = [], reader = res.body.getReader();
   for (let got = 0, r; !(r = await reader.read()).done;) { parts.push(r.value); got += r.value.length; $('bar').style.width = Math.min(100, got / size * 100) + '%'; }
   await init({ module_or_path: await new Blob(parts).arrayBuffer() });
   await start($('c'));
