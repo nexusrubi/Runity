@@ -39,3 +39,5 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         log::error!("{e}");
     }
 }
+#[cfg(feature = "taps")]
+pub mod taps;

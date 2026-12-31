@@ -197,6 +197,15 @@ fn rotated() -> bool {
 }
 
 impl App {
+    /// Which screen is showing, for the simulator test.
+    #[cfg(feature = "taps")]
+    pub fn screen(&self) -> &'static str {
+        match &self.editor {
+            None => "hub",
+            Some(e) if e.playing() => "game",
+            Some(_) => "editor",
+        }
+    }
     pub fn new(ctx: &egui::Context, gl: Option<Arc<egui_glow::glow::Context>>) -> Self {
         apply(ctx);
         let img = image::load_from_memory(include_bytes!("../assets/logo.png")).expect("embedded logo").to_rgba8();

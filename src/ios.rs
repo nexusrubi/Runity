@@ -104,7 +104,13 @@ pub fn pick() -> Result<(), String> {
         let app: Retained<AnyObject> = msg_send![class!(UIApplication), sharedApplication];
         let windows: Retained<NSArray<AnyObject>> = msg_send![&app, windows];
         let root: Option<Retained<AnyObject>> = windows.iter().find_map(|w| msg_send![&w, rootViewController]);
-        let _: () = msg_send![&root.ok_or_else(no)?, presentViewController: &*picker, animated: true, completion: std::ptr::null::<AnyObject>()];
+        let root = root.ok_or_else(no)?;
+        let _: () = msg_send![&root, presentViewController: &*picker, animated: true, completion: std::ptr::null::<AnyObject>()];
+        #[cfg(feature = "taps")]
+        {
+            let shown: Option<Retained<AnyObject>> = msg_send![&root, presentedViewController];
+            eprintln!("picker {}", if shown.is_some() { "open" } else { "missing" });
+        }
     }
     Ok(())
 }
@@ -196,7 +202,7 @@ struct Live {
     back: [f32; 4],
     app: App,
     #[cfg(feature = "taps")]
-    taps: taps::Taps,
+    taps: crate::taps::Taps,
 }
 
 struct Host {
@@ -257,7 +263,7 @@ impl Live {
         let mut raw = self.state.take_egui_input(&self.window);
         raw.safe_area_insets = Some(self.notch());
         #[cfg(feature = "taps")]
-        self.taps.press(&self.ctx, &mut raw);
+        self.taps.press(&mut raw, self.app.screen());
         self.app.before(&self.ctx, &mut raw);
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(raw, |ui| app.frame(ui));
@@ -331,37 +337,5 @@ pub fn run() {
     let mut host = Host { live: None, proxy, due: None, awake: true };
     if let Err(e) = el.run_app(&mut host) {
         log::error!("{e}");
-    }
-}
-
-/// Presses the places listed in SNAKE_TAPS ("seconds,x,y;…", in the app's own units), for the simulator test.
-#[cfg(feature = "taps")]
-mod taps {
-    use egui::{Event, Modifiers, PointerButton, RawInput, TouchDeviceId, TouchId, TouchPhase, pos2};
-
-    pub struct Taps(Vec<(f64, f32, f32, u8)>);
-    impl Default for Taps {
-        fn default() -> Self {
-            let s = std::env::var("SNAKE_TAPS").unwrap_or_default();
-            Self(s.split(';').filter_map(|t| {
-                let v: Vec<f64> = t.split(',').filter_map(|n| n.parse().ok()).collect();
-                (v.len() == 3).then(|| (v[0], v[1] as f32, v[2] as f32, 0))
-            }).collect())
-        }
-    }
-    impl Taps {
-        pub fn press(&mut self, ctx: &egui::Context, raw: &mut RawInput) {
-            let now = raw.time.unwrap_or_default();
-            let Some(t) = self.0.iter_mut().find(|t| t.3 < 2 && now >= t.0 + t.3 as f64 * 0.12) else { return };
-            let (pos, down) = (pos2(t.1, t.2), t.3 == 0);
-            t.3 += 1;
-            raw.events.push(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase: if down { TouchPhase::Start } else { TouchPhase::End }, pos, force: None });
-            raw.events.push(Event::PointerMoved(pos));
-            raw.events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
-            if !down {
-                raw.events.push(Event::PointerGone);
-            }
-            eprintln!("tap {pos:?} {down} safe {:?} of {:?}", ctx.content_rect(), ctx.viewport_rect());
-        }
     }
 }

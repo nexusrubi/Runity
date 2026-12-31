@@ -244,6 +244,10 @@ impl Editor {
     pub fn scene_index(&self) -> usize {
         self.scene
     }
+    #[cfg(feature = "taps")]
+    pub fn playing(&self) -> bool {
+        self.game.is_some()
+    }
     pub fn paused(&self) -> bool {
         self.game.is_some() && self.paused
     }
