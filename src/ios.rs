@@ -175,7 +175,7 @@ impl Live {
             ctx,
             state,
             painter,
-            back: egui::Rgba::from(crate::style::LINE).to_array().map(|c| c.powf(1.0 / 2.2)),
+            back: crate::style::LINE.to_array().map(|c| c as f32 / 255.0),
             app,
             #[cfg(feature = "taps")]
             taps: Default::default(),
@@ -239,28 +239,21 @@ impl ApplicationHandler<Instant> for Host {
 
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(l) = &mut self.live else { return };
-        if event == WindowEvent::RedrawRequested {
-            if self.awake {
-                l.draw();
-            }
-        } else if l.state.on_window_event(&l.window, &event).repaint || matches!(event, WindowEvent::Resized(_)) {
+        if l.state.on_window_event(&l.window, &event).repaint || matches!(event, WindowEvent::Resized(_) | WindowEvent::RedrawRequested) {
             self.due = Some(Instant::now());
         }
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        el.set_control_flow(match (self.due, &self.live) {
-            (Some(t), Some(l)) if self.awake => {
-                if t <= Instant::now() {
-                    self.due = None;
-                    l.window.request_redraw();
-                    ControlFlow::Wait
-                } else {
-                    ControlFlow::WaitUntil(t)
-                }
-            }
-            _ => ControlFlow::Wait,
-        });
+        let Some(l) = self.live.as_mut().filter(|_| self.awake) else {
+            return el.set_control_flow(ControlFlow::Wait);
+        };
+        // Draw here instead of asking the system for a redraw: asked this late, it waits for the next touch.
+        if self.due.is_some_and(|t| t <= Instant::now() + Duration::from_millis(2)) {
+            self.due = None;
+            l.draw();
+        }
+        el.set_control_flow(self.due.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 

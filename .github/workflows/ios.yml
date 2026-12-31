@@ -33,7 +33,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: snake-engine-iphone-unsigned, path: dist/snake-engine-unsigned.ipa, if-no-files-found: error }
       - if: matrix.kind == 'sim'
-        run: ios/build.sh sim --features taps
+        run: ios/build.sh sim --features taps --config 'profile.release.lto="off"'
       - if: matrix.kind == 'sim'
         run: ios/test.sh
         env:

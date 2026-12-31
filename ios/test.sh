@@ -15,4 +15,6 @@ xcrun simctl launch --console-pty $ID com.snakeengine.editor > $OUT/log.txt 2>&1
 for i in $(seq ${SHOTS:-6}); do sleep 4; xcrun simctl io $ID screenshot --type=jpeg $OUT/$i.jpg 2>/dev/null; done
 cat $OUT/log.txt
 xcrun simctl spawn $ID launchctl list | grep com.snakeengine.editor || { echo "The app is not running any more."; exit 1; }
+WANT=$(( $(tr -cd ';' <<< "${TAPS:-}" | wc -c) * 2 + 2 ))
+[ -z "${TAPS:-}" ] || [ "$(grep -c "^tap" $OUT/log.txt)" = $WANT ] || { echo "Not every tap happened, so the app may be stuck."; exit 1; }
 if grep -q "^ERROR\|panicked" $OUT/log.txt; then echo "The app reported an error."; exit 1; fi
