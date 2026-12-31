@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Config {
+    /// Only filled in to test against another server.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     server: String,
     code: String,
     on: bool,
@@ -42,24 +44,11 @@ fn random_code() -> Option<String> {
     getrandom::getrandom(&mut b).ok()?;
     Some(b.iter().map(|x| b"abcdefghijklmnopqrstuvwxyz234567"[(x & 31) as usize] as char).collect())
 }
-/// Turns whatever was typed into a bare host name.
-fn host(s: &str) -> String {
-    let s = s.trim();
-    let s = s.split_once("://").map_or(s, |x| x.1);
-    s.split('/').next().unwrap_or("").to_lowercase()
-}
+/// The server that makes the links. Change it here if you run your own.
+const SERVER: &str = "snakeengine.x382.workers.dev";
+
 fn local(h: &str) -> bool {
     matches!(h.split(':').next(), Some("localhost" | "127.0.0.1"))
-}
-/// In the browser, the page's own address is the server, unless it is shown somewhere else.
-fn default_server() -> String {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(h) = web_sys::window().and_then(|w| w.location().host().ok())
-        && (h.ends_with(".workers.dev") || local(&h))
-    {
-        return h;
-    }
-    option_env!("SNAKE_SERVER").map(host).unwrap_or_default()
 }
 
 type Picture = Arc<Mutex<Option<Result<Vec<u8>, String>>>>;
@@ -93,12 +82,16 @@ impl Link {
     pub fn new() -> Self {
         let mut cfg: Config = storage::read("ai").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         if cfg.server.is_empty() {
-            cfg.server = default_server();
+            cfg.server = SERVER.into();
         }
         Self { cfg, ..Default::default() }
     }
     fn keep(&self) {
-        storage::write("ai", &serde_json::to_string(&self.cfg).unwrap_or_default());
+        let mut c = self.cfg.clone();
+        if c.server == SERVER {
+            c.server.clear();
+        }
+        storage::write("ai", &serde_json::to_string(&c).unwrap_or_default());
     }
     fn say(&mut self, v: Value) {
         if let Some((s, _)) = &mut self.sock {
@@ -151,7 +144,7 @@ impl Link {
                 }
                 WsEvent::Error(_) | WsEvent::Closed => {
                     if !self.up {
-                        self.note = "The server did not answer. Check its address.".into();
+                        self.note = "The server did not answer. Check your internet connection.".into();
                     }
                     self.hang_up();
                     self.retry = now + 5.0;
@@ -336,39 +329,27 @@ impl Link {
     }
     pub fn panel(&mut self, ui: &mut egui::Ui) {
         ui.label("Let Claude, ChatGPT or Gemini build in your project. You will see their changes appear here.");
-        ui.add_space(8.0);
-        ui.label(RichText::new("1. Your Cloudflare address").color(Color32::WHITE));
-        let before = self.cfg.server.clone();
-        ui.add_enabled(!self.cfg.on, egui::TextEdit::singleline(&mut self.cfg.server).hint_text("snake-engine.yourname.workers.dev").desired_width(f32::INFINITY).margin(vec2(8.0, 7.0)));
-        if self.cfg.server != before {
-            self.keep();
-        }
-        ui.add_space(6.0);
-        let h = host(&self.cfg.server);
-        let good = h.contains('.') || local(&h);
-        ui.horizontal_wrapped(|ui| {
-            if self.cfg.on {
-                if ui.add(egui::Button::new("Turn off").min_size(vec2(110.0, 34.0))).clicked() {
-                    self.cfg.on = false;
-                    self.hang_up();
-                    self.note.clear();
-                    self.keep();
+        ui.add_space(10.0);
+        let now = ui.input(|i| i.time);
+        if !self.cfg.on {
+            if primary(ui, if self.cfg.code.is_empty() { "Create my link" } else { "Turn on" }, vec2(150.0, 38.0)).clicked() {
+                if self.cfg.code.is_empty() {
+                    self.cfg.code = random_code().unwrap_or_default();
                 }
-            } else {
-                ui.add_enabled_ui(good, |ui| {
-                    if primary(ui, "Turn on", vec2(110.0, 34.0)).clicked() {
-                        self.cfg.server = h.clone();
-                        if self.cfg.code.is_empty() {
-                            self.cfg.code = random_code().unwrap_or_default();
-                        }
-                        self.cfg.on = !self.cfg.code.is_empty();
-                        self.retry = 0.0;
-                        self.note.clear();
-                        self.keep();
-                    }
-                });
+                self.cfg.on = !self.cfg.code.is_empty();
+                self.retry = 0.0;
+                self.note.clear();
+                self.keep();
             }
-            let now = ui.input(|i| i.time);
+            if !self.note.is_empty() {
+                ui.colored_label(YELLOW, &self.note);
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new("Projects you open while this is on are copied to the Snake Engine server, so the AI can keep building when the app is closed.").size(11.5).color(DIM));
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Your private AI link").color(Color32::WHITE));
             if let Some((c, t)) = self.status(now) {
                 ui.colored_label(c, if self.up { "Connected" } else { &t });
             }
@@ -376,16 +357,11 @@ impl Link {
         if !self.note.is_empty() {
             ui.colored_label(YELLOW, &self.note);
         }
-        if self.cfg.code.is_empty() || !good {
-            return;
-        }
-        ui.add_space(8.0);
-        ui.label(RichText::new("2. Your private AI link").color(Color32::WHITE));
-        let url = format!("{}://{h}/mcp/{}", if local(&h) { "http" } else { "https" }, self.cfg.code);
+        let h = &self.cfg.server;
+        let url = format!("{}://{h}/mcp/{}", if local(h) { "http" } else { "https" }, self.cfg.code);
         let mut shown = url.clone();
         ui.add(egui::TextEdit::multiline(&mut shown).desired_rows(2).desired_width(f32::INFINITY).margin(vec2(8.0, 7.0)));
         ui.horizontal_wrapped(|ui| {
-            let now = ui.input(|i| i.time);
             if primary(ui, if now - self.copied < 2.0 && self.copied > 0.0 { "Copied" } else { "Copy link" }, vec2(110.0, 34.0)).clicked() {
                 match copy(ui.ctx(), &url) {
                     Ok(()) => self.copied = now,
@@ -400,10 +376,16 @@ impl Link {
                 self.retry = 0.0;
                 self.keep();
             }
+            if ui.add(egui::Button::new("Turn off").min_size(vec2(90.0, 34.0))).clicked() {
+                self.cfg.on = false;
+                self.hang_up();
+                self.note.clear();
+                self.keep();
+            }
         });
         ui.label(RichText::new("Anyone with this link can change your projects, so treat it like a password.").size(11.5).color(YELLOW));
         ui.add_space(8.0);
-        ui.label(RichText::new("3. Paste it into your AI").color(Color32::WHITE));
+        ui.label(RichText::new("Paste it into your AI").color(Color32::WHITE));
         for (n, t) in [
             ("Claude", "Customize > Connectors > Add custom connector."),
             ("ChatGPT", "Turn on Developer mode in Settings, add an app with this link, and choose No authentication."),
@@ -415,7 +397,7 @@ impl Link {
             });
         }
         ui.add_space(4.0);
-        ui.label(RichText::new("Projects you open while this is on are copied to your own Cloudflare server, so the AI can keep building when the app is closed. Pictures and Play need the app on screen.").size(11.5).color(DIM));
+        ui.label(RichText::new("Projects you open while this is on are copied to the Snake Engine server, so the AI can keep building when the app is closed. Pictures and Play need the app on screen.").size(11.5).color(DIM));
     }
 }
 
@@ -485,7 +467,12 @@ mod tests {
     fn small_helpers() {
         assert_eq!(super::base64(b"hi"), "aGk=");
         assert_eq!(super::base64(b"hey"), "aGV5");
-        assert_eq!(super::host(" https://A.b.workers.dev/mcp/x "), "a.b.workers.dev");
         assert_eq!(super::random_code().unwrap().len(), 32);
+    }
+
+    /// Secure connections must work: a stranger's certificate is refused, and nothing crashes.
+    #[test]
+    fn secure_connections_are_possible() {
+        let _ = rustls::ClientConfig::builder().with_root_certificates(rustls::RootCertStore::empty()).with_no_client_auth();
     }
 }

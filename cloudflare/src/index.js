@@ -12,7 +12,9 @@ const json = (v, status = 200) => Response.json(v, { status, headers: CORS });
 
 export default {
   async fetch(req, env) {
-    const m = new URL(req.url).pathname.match(/^\/(mcp|app)\/([a-z2-7]{32})\/?$/);
+    const path = new URL(req.url).pathname;
+    if (path === '/') return new Response('The Snake Engine server is running. To get your link, open the Snake Engine app and tap Connect AI.\n');
+    const m = path.match(/^\/(mcp|app)\/([a-z2-7]{32})\/?$/);
     if (!m) return new Response('Not found', { status: 404, headers: CORS });
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
     if (m[1] === 'app' ? req.headers.get('upgrade') !== 'websocket' : req.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: { ...CORS, allow: 'POST' } });

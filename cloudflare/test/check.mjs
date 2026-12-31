@@ -11,7 +11,8 @@ try {
   let n = 0;
   const rpc = async (method, params, c) => (await (await post({ jsonrpc: '2.0', id: ++n, method, params }, c)).json());
   const call = async (name, args = {}, c) => (await rpc('tools/call', { name, arguments: args }, c)).result;
-  assert.equal((await fetch(`${url}/snake_bg.wasm`)).headers.get('content-type'), 'application/wasm');
+  assert.match(await (await fetch(url)).text(), /running/);
+  assert.equal((await fetch(`${url}/index.html`)).status, 404);
   assert.equal((await fetch(`${url}/.well-known/oauth-protected-resource/mcp/${code}`)).status, 404);
   assert.equal((await post({}, 'short')).status, 404);
   assert.equal((await fetch(`${url}/mcp/${code}`)).status, 405);
