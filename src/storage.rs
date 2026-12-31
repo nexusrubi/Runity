@@ -39,7 +39,7 @@ mod back {
         let _ = fs::remove_file(path(k));
     }
 }
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub use back::DIR;
 pub use back::{read, write};
 

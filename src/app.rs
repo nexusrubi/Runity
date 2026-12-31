@@ -4,8 +4,7 @@ use crate::link::Link;
 use crate::render::{Frame, Renderer};
 use crate::style::*;
 use crate::{storage, templates};
-use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Pos2, Rect, RichText, Sense, TouchPhase, Vec2, pos2, vec2};
-use eframe::egui_glow;
+use egui::{Align2, Color32, Event, FontId, Key, Pos2, Rect, RichText, Sense, TouchPhase, Vec2, pos2, vec2};
 use glam::Mat4;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -198,13 +197,13 @@ fn rotated() -> bool {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        apply(&cc.egui_ctx);
+    pub fn new(ctx: &egui::Context, gl: Option<Arc<egui_glow::glow::Context>>) -> Self {
+        apply(ctx);
         let img = image::load_from_memory(include_bytes!("../assets/logo.png")).expect("embedded logo").to_rgba8();
         let size = [img.width() as usize, img.height() as usize];
-        let logo = cc.egui_ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied(size, &img), egui::TextureOptions::LINEAR);
-        let gl = cc.gl.as_ref().map(|gl| Arc::new(Mutex::new(Renderer::new(gl))));
-        let mut io = Io { gl, zoom_pref: 1.0, touch: cfg!(target_os = "android"), ..Default::default() };
+        let logo = ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied(size, &img), egui::TextureOptions::LINEAR);
+        let gl = gl.map(|gl| Arc::new(Mutex::new(Renderer::new(&gl))));
+        let mut io = Io { gl, zoom_pref: 1.0, touch: cfg!(any(target_os = "android", target_os = "ios")), ..Default::default() };
         io.keyboard.enabled = io.touch;
         let hub = Hub { thumbs: Default::default(), page: Page::Projects, list: storage::list(), pick: 1, name: "My Game".into(), search: String::new(), rename: None, delete: None, preview: None, error: String::new() };
         Self { io, hub, editor: None, logo, link: Link::new(), settle: 4 }
@@ -440,8 +439,9 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+/// What each platform's window calls every frame, in this order.
+impl App {
+    pub fn before(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if rotated() {
             // The page is turned 90 degrees clockwise: map screen points back onto it.
             let h = raw.screen_rect.map_or(ctx.content_rect().height(), |r| r.height());
@@ -476,14 +476,22 @@ impl eframe::App for App {
         }
     }
 
-    fn output_hook(&mut self, _ctx: &egui::Context, out: &mut egui::FullOutput) {
+    /// Saves everything now, because the system may close the app at any time after this.
+    pub fn pause(&mut self) {
+        if let Some(e) = &mut self.editor {
+            e.store();
+        }
+        self.io.touches.clear();
+    }
+
+    pub fn after(&mut self, out: &mut egui::FullOutput) {
         if self.io.keyboard.enabled {
             // The app shows its own keyboard, so keep the system one closed.
             out.platform_output.ime = None;
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let h = ctx.content_rect().height() * ctx.zoom_factor();
         let z = if h < 560.0 { (h / 450.0).max(0.55) } else { 1.0 } * self.io.zoom_pref;
@@ -522,5 +530,18 @@ impl eframe::App for App {
             }
             None => self.hub(ui),
         }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.before(ctx, raw);
+    }
+    fn output_hook(&mut self, _: &egui::Context, out: &mut egui::FullOutput) {
+        self.after(out);
+    }
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.frame(ui);
     }
 }

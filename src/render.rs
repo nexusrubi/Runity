@@ -1,7 +1,7 @@
 //! OpenGL ES 3 / WebGL 2 renderer: shadowed PBR-style shading, sky, grid, outlines, particles.
 use crate::mesh;
 use crate::scene::*;
-use eframe::glow::{self, HasContext};
+use egui_glow::glow::{self, HasContext};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 
@@ -206,6 +206,8 @@ pub struct Renderer {
     dot_vao: glow::VertexArray,
     dot_vbo: glow::Buffer,
     fbo: glow::Framebuffer,
+    /// What the window draws into. It is not the usual 'none' on iOS.
+    screen: Option<glow::Framebuffer>,
     map: glow::Texture,
     meshes: HashMap<String, (glow::VertexArray, [glow::Buffer; 2], i32)>,
 }
@@ -220,6 +222,7 @@ fn bytes<T: Copy>(v: &[T]) -> &[u8] {
 impl Renderer {
     pub fn new(gl: &glow::Context) -> Self {
         unsafe {
+            let screen = if cfg!(target_os = "ios") { gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING) } else { None };
             let map = gl.create_texture().expect("texture");
             gl.bind_texture(glow::TEXTURE_2D, Some(map));
             gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::DEPTH_COMPONENT24 as i32, MAP, MAP, 0, glow::DEPTH_COMPONENT, glow::UNSIGNED_INT, glow::PixelUnpackData::Slice(None));
@@ -238,7 +241,7 @@ impl Renderer {
             gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::TEXTURE_2D, Some(map), 0);
             gl.draw_buffers(&[glow::NONE]);
             gl.read_buffer(glow::NONE);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, screen);
             let dot_vao = gl.create_vertex_array().expect("vao");
             let dot_vbo = gl.create_buffer().expect("vbo");
             gl.bind_vertex_array(Some(dot_vao));
@@ -258,6 +261,7 @@ impl Renderer {
                 dot_vao,
                 dot_vbo,
                 fbo,
+                screen,
                 map,
                 meshes: HashMap::new(),
             }
@@ -334,7 +338,7 @@ impl Renderer {
                     gl.draw_elements(glow::TRIANGLES, *n, glow::UNSIGNED_INT, 0);
                 }
                 gl.disable(glow::POLYGON_OFFSET_FILL);
-                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, self.screen);
                 gl.enable(glow::SCISSOR_TEST);
             }
             gl.viewport(vp[0], vp[1], vp[2], vp[3]);

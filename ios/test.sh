@@ -1,0 +1,18 @@
+#!/bin/bash
+# Runs the simulator build on a simulated iPhone, presses through it, and leaves pictures in target/ios-test.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+OUT=target/ios-test; rm -rf $OUT; mkdir -p $OUT
+ID=$(xcrun simctl list devices available -j | python3 -c "
+import json,sys
+d=json.load(sys.stdin)['devices']
+print([x['udid'] for r in sorted(d) if 'iOS' in r for x in d[r] if x['name'].startswith('iPhone') and 'SE' not in x['name']][-1])")
+xcrun simctl list devices | grep $ID
+xcrun simctl boot $ID; xcrun simctl bootstatus $ID | tail -1
+xcrun simctl install $ID "target/ios/Snake Engine.app"
+export SIMCTL_CHILD_SNAKE_TAPS="${TAPS:-}"
+xcrun simctl launch --console-pty $ID com.snakeengine.editor > $OUT/log.txt 2>&1 &
+for i in $(seq ${SHOTS:-6}); do sleep 4; xcrun simctl io $ID screenshot --type=jpeg $OUT/$i.jpg 2>/dev/null; done
+cat $OUT/log.txt
+xcrun simctl spawn $ID launchctl list | grep com.snakeengine.editor || { echo "The app is not running any more."; exit 1; }
+if grep -q "^ERROR\|panicked" $OUT/log.txt; then echo "The app reported an error."; exit 1; fi

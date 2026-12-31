@@ -5,7 +5,7 @@ use crate::editor::Editor;
 use crate::scene::Project;
 use crate::storage;
 use crate::style::*;
-use eframe::egui::{self, Color32, RichText, vec2};
+use egui::{Color32, RichText, vec2};
 use ewebsock::{WsEvent, WsMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -305,7 +305,7 @@ impl Link {
         let out = s.out.clone();
         ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::unique("ai-shot"))).add(egui::PaintCallback {
             rect: ed.view_rect(),
-            callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, p| {
+            callback: Arc::new(egui_glow::CallbackFn::new(move |info, p| {
                 let v = info.viewport_in_pixels();
                 let r = grab(p.gl(), v.left_px, v.from_bottom_px, v.width_px, v.height_px);
                 if let Ok(mut o) = out.lock() {
@@ -401,8 +401,8 @@ impl Link {
     }
 }
 
-fn grab(gl: &eframe::glow::Context, x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u8>, String> {
-    use eframe::glow::{self, HasContext};
+fn grab(gl: &egui_glow::glow::Context, x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u8>, String> {
+    use egui_glow::glow::{self, HasContext};
     if w < 8 || h < 8 {
         return Err("The view is hidden.".into());
     }
@@ -436,7 +436,12 @@ static ANDROID: std::sync::OnceLock<winit::platform::android::activity::AndroidA
 pub fn set_android(a: winit::platform::android::activity::AndroidApp) {
     let _ = ANDROID.set(a);
 }
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "ios")]
+fn copy(_: &egui::Context, t: &str) -> Result<(), String> {
+    crate::ios::copy(t);
+    Ok(())
+}
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn copy(ctx: &egui::Context, t: &str) -> Result<(), String> {
     ctx.copy_text(t.into());
     Ok(())

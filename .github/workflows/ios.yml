@@ -1,0 +1,43 @@
+name: iPhone app
+on:
+  workflow_dispatch:
+  push:
+    paths: [src/**, assets/**, ios/**, Cargo.*, .github/workflows/ios.yml]
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [device, sim]
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/aarch64-apple-ios*
+          key: ios-${{ matrix.kind }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: ios-${{ matrix.kind }}-
+      - run: rustup update stable --no-self-update && rustup default stable && xcodebuild -version
+      - if: matrix.kind == 'device'
+        run: ios/build.sh
+      - if: matrix.kind == 'device'
+        uses: actions/upload-artifact@v4
+        with: { name: snake-engine-iphone-unsigned, path: dist/snake-engine-unsigned.ipa, if-no-files-found: error }
+      - if: matrix.kind == 'sim'
+        run: ios/build.sh sim --features taps
+      - if: matrix.kind == 'sim'
+        run: ios/test.sh
+        env:
+          TAPS: 6,60,140;10,300,138;14,756,397
+      - if: matrix.kind == 'sim' && !cancelled()
+        uses: actions/upload-artifact@v4
+        with: { name: simulator-pictures, path: target/ios-test }

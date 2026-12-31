@@ -13,7 +13,8 @@ name = "snake-engine"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+egui = "0.38"
+egui_glow = "0.38"
 glam = { version = "0.33", features = ["serde"] }
 rapier3d = "0.36"
 rhai = { version = "1", features = ["f32_float"] }
@@ -23,6 +24,17 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 log = "0.4"
 getrandom = { version = "0.2", features = ["js"] }
 ewebsock = { version = "0.8", features = ["tls"] }
+
+# eframe opens the window everywhere except on iOS, where its OpenGL support is missing and src/ios.rs does it.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+egui_glow = { version = "0.38", features = ["winit"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+objc2 = "0.6"
+# egui-winit forgets to ask for NSEnumerator and NSSet.
+objc2-foundation = { version = "0.3", features = ["NSEnumerator", "NSGeometry", "NSSet", "NSString"] }
 
 # ewebsock brings rustls without any cryptography; one provider has to be chosen.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -42,6 +54,10 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "Storage"] }
 rhai = { version = "1", features = ["f32_float", "wasm-bindgen"] }
+
+[features]
+# Lets the simulator test in .github/workflows/ios.yml press things by itself.
+taps = []
 
 [profile.release]
 opt-level = "s"

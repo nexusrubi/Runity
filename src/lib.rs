@@ -3,6 +3,8 @@ pub mod ai;
 pub mod app;
 pub mod editor;
 pub mod game;
+#[cfg(target_os = "ios")]
+pub mod ios;
 pub mod link;
 pub mod mesh;
 pub mod render;
@@ -17,7 +19,7 @@ pub mod templates;
 pub async fn start(canvas: web_sys::HtmlCanvasElement) -> Result<(), wasm_bindgen::JsValue> {
     eframe::WebLogger::init(log::LevelFilter::Warn).ok();
     let opt = eframe::WebOptions { depth_buffer: 24, ..Default::default() };
-    eframe::WebRunner::new().start(canvas, opt, Box::new(|cc| Ok(Box::new(app::App::new(cc))))).await
+    eframe::WebRunner::new().start(canvas, opt, Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, cc.gl.clone()))))).await
 }
 
 #[cfg(target_os = "android")]
@@ -29,7 +31,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     }
     link::set_android(app.clone());
     let opt = eframe::NativeOptions { android_app: Some(app), depth_buffer: 24, ..Default::default() };
-    if let Err(e) = eframe::run_native("Snake Engine", opt, Box::new(|cc| Ok(Box::new(app::App::new(cc))))) {
+    if let Err(e) = eframe::run_native("Snake Engine", opt, Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, cc.gl.clone()))))) {
         log::error!("{e}");
     }
 }

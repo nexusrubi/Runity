@@ -1,5 +1,5 @@
 //! Dark editor theme and hand drawn icons.
-use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Stroke, TextStyle, Vec2, pos2, vec2};
+use egui::{Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Stroke, TextStyle, Vec2, pos2, vec2};
 
 pub const BG: Color32 = Color32::from_rgb(24, 26, 31);
 pub const DARK: Color32 = Color32::from_rgb(17, 18, 22);

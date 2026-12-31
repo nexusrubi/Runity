@@ -661,6 +661,7 @@ checksum = "2a0b25f3049f3c6a8dd5b5ed60276e3e8d2f0b36835bdecd5d68c1ed0fa245e7"
 dependencies = [
  "bytemuck",
  "egui",
+ "egui-winit",
  "glow",
  "log",
  "profiling",
@@ -1868,6 +1869,7 @@ checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags 2.13.4",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]
@@ -2789,12 +2791,16 @@ version = "0.1.0"
 dependencies = [
  "android_logger",
  "eframe",
+ "egui",
+ "egui_glow",
  "ewebsock",
  "getrandom 0.2.17",
  "glam 0.33.12",
  "image",
  "jni",
  "log",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "rapier3d",
  "rhai",
  "rustls",
