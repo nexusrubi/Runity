@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds dist/runity.apk (arm64). Needs ANDROID_HOME with an NDK, build-tools and platform android-35,
+# Builds dist/snake-engine.apk (arm64). Needs ANDROID_HOME with an NDK, build-tools and platform android-35,
 # plus: rustup target add aarch64-linux-android
 # Set KEYSTORE and KEYSTORE_PASS to sign with your own key; otherwise a debug key is made.
 set -e
@@ -12,14 +12,14 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/aarch64-linux-android28-c
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
 cargo build --release --lib --target aarch64-linux-android
 W=target/apk; rm -rf $W; mkdir -p $W/lib/arm64-v8a dist
-cp target/aarch64-linux-android/release/librunity.so $W/lib/arm64-v8a/
+cp target/aarch64-linux-android/release/libsnake_engine.so $W/lib/arm64-v8a/
 "$BT/aapt2" compile --dir android/res -o $W/res.zip
 "$BT/aapt2" link -o $W/base.apk -I "$JAR" --manifest android/AndroidManifest.xml $W/res.zip
-(cd $W && zip -q0 base.apk lib/arm64-v8a/librunity.so)
+(cd $W && zip -q0 base.apk lib/arm64-v8a/libsnake_engine.so)
 "$BT/zipalign" -f -P 16 4 $W/base.apk $W/aligned.apk
 if [ -z "$KEYSTORE" ]; then
   KEYSTORE=target/debug.keystore; KEYSTORE_PASS=android
-  [ -f $KEYSTORE ] || keytool -genkeypair -keystore $KEYSTORE -storepass android -alias runity -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Runity Debug"
+  [ -f $KEYSTORE ] || keytool -genkeypair -keystore $KEYSTORE -storepass android -alias snake -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Snake Engine Debug"
 fi
-"$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:$KEYSTORE_PASS" --out dist/runity.apk $W/aligned.apk
-echo "dist/runity.apk"
+"$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:$KEYSTORE_PASS" --out dist/snake-engine.apk $W/aligned.apk
+echo "dist/snake-engine.apk"

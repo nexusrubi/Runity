@@ -214,6 +214,7 @@ pub fn materials() -> Vec<Material> {
         m("Orange", [1.0, 0.42, 0.1], 0.0, 0.6, None),
         m("Blue", [0.16, 0.42, 0.85], 0.0, 0.55, None),
         m("Green", [0.27, 0.6, 0.25], 0.0, 0.3, None),
+        m("White", [0.96, 0.96, 0.96], 0.0, 0.65, None),
         m("Dark", [0.1, 0.11, 0.13], 0.0, 0.7, None),
         m("Gold", [1.0, 0.74, 0.12], 0.35, 0.7, None),
         m("Metal", [0.75, 0.77, 0.8], 1.0, 0.75, None),
@@ -257,7 +258,7 @@ impl Build {
         c.tag = "MainCamera".into();
         self.add("Directional Light", [0.0, 12.0, 0.0], vec![Comp::Light(Light::new(LightKind::Directional))]).rot = Vec3::new(-50.0, -30.0, 0.0);
     }
-    /// A capsule with eyes and arms: the classic bean.
+    /// A plain bean: just a capsule.
     pub fn bean(&mut self, name: &str, tag: &str, mat: &str, pos: [f32; 3], scripts: &[&str]) -> Id {
         let mut c = Collider::new(Shape::Capsule);
         c.friction = 0.0;
@@ -265,12 +266,7 @@ impl Build {
         comps.extend(scripts.iter().map(|s| script(s)));
         let o = self.add(name, pos, comps);
         o.tag = tag.into();
-        let id = o.id;
-        for s in [-1.0, 1.0] {
-            self.part(id, "Eye", "Sphere", "Dark", [0.17 * s, 0.55, -0.42], [0.13, 0.2, 0.12]);
-            self.part(id, "Arm", "Capsule", mat, [0.56 * s, 0.0, 0.0], [0.2, 0.32, 0.2]).rot.z = 18.0 * s;
-        }
-        id
+        o.id
     }
     fn coin(&mut self, pos: [f32; 3]) {
         let mut c = Collider::new(Shape::Mesh);

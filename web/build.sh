@@ -4,5 +4,5 @@
 set -e
 cd "$(dirname "$0")/.."
 cargo build --release --lib --target wasm32-unknown-unknown
-wasm-bindgen --target web --no-typescript --out-dir dist target/wasm32-unknown-unknown/release/runity.wasm
-sed "s/SIZE,/$(wc -c < dist/runity_bg.wasm | tr -d ' '),/" web/index.html > dist/index.html
+wasm-bindgen --target web --no-typescript --out-dir dist --out-name snake target/wasm32-unknown-unknown/release/snake_engine.wasm
+sed "s/SIZE,/$(wc -c < dist/snake_bg.wasm | tr -d ' '),/" web/index.html > dist/index.html

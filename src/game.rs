@@ -386,7 +386,7 @@ pub const API: &[(&str, &[(&str, &str)])] = &[
     ("Transform", &[("position()", "world position"), ("set_position(v)", ""), ("translate(x, y, z)", "move in world space"), ("rotation()", "degrees"), ("set_rotation(x, y, z)", ""), ("rotate(x, y, z)", "add degrees"), ("scale()", ""), ("set_scale(x, y, z)", ""), ("forward()", "facing direction"), ("right()", ""), ("look_at(v)", "")]),
     ("Physics", &[("velocity()", ""), ("set_velocity(x, y, z)", ""), ("add_force(x, y, z)", "push continuously"), ("add_impulse(x, y, z)", "one kick"), ("add_torque(x, y, z)", "spin"), ("grounded()", "standing on something?"), ("raycast(from, dir, distance)", "id of what was hit, or 0")]),
     ("Input", &[("axis_x()", "joystick or A/D"), ("axis_y()", "joystick or W/S"), ("move_dir()", "joystick, relative to the camera"), ("look_x()", "drag"), ("look_y()", "drag"), ("jump()", "Jump pressed this frame"), ("fire()", "Fire pressed this frame"), ("jump_held()", ""), ("fire_held()", "")]),
-    ("Objects", &[("find(\"Name\")", "id, or 0"), ("find_tag(\"Tag\")", "list of ids"), ("me()", "own id"), ("name_of(id)", ""), ("tag_of(id)", ""), ("position_of(id)", ""), ("set_position_of(id, v)", ""), ("push(id, x, y, z)", "impulse on another object"), ("instantiate(\"Prefab\", v)", "new object, returns id"), ("destroy()", "remove this object"), ("destroy_obj(id)", ""), ("set_active(id, true)", ""), ("send(id, \"function\")", "call a function on its script")]),
+    ("Objects", &[("find(\"Name\")", "id, or 0"), ("find_tag(\"Tag\")", "list of ids"), ("me()", "own id"), ("name_of(id)", ""), ("tag_of(id)", ""), ("position_of(id)", ""), ("set_position_of(id, v)", ""), ("child(\"Name\")", "id of a part of this object"), ("set_rotation_of(id, x, y, z)", ""), ("push(id, x, y, z)", "impulse on another object"), ("instantiate(\"Prefab\", v)", "new object, returns id"), ("destroy()", "remove this object"), ("destroy_obj(id)", ""), ("set_active(id, true)", ""), ("send(id, \"function\")", "call a function on its script")]),
     ("Look and UI", &[("set_color(r, g, b)", "0 to 1"), ("set_text(\"Object\", text)", "change a UI text"), ("set_value(\"Object\", 0.5)", "fill a UI bar")]),
     ("Game", &[("get_global(\"key\")", "0 if not set"), ("set_global(\"key\", value)", "shared by all scripts"), ("load_scene(\"Name\")", ""), ("time()", "seconds since Play"), ("print(value)", "write to the Console")]),
     ("Math", &[("vec3(x, y, z)", "has .x .y .z, + - *"), ("length(v)", ""), ("normalize(v)", ""), ("distance(a, b)", ""), ("direction(pitch, yaw)", "unit vector from degrees"), ("lerp(a, b, t)", ""), ("clamp(v, min, max)", ""), ("random(min, max)", "")]),
@@ -403,6 +403,14 @@ macro_rules! regv {
     ($e:ident, $w:ident, $name:expr, |$x:ident, $v:ident| $b:expr) => {{
         reg!($e, $w, $name, |$x, $v: Vec3| $b);
         reg!($e, $w, $name, |$x, a: Dynamic, b: Dynamic, c: Dynamic| { let $v = Vec3::new(n(a), n(b), n(c)); $b });
+    }};
+}
+
+/// Like regv, for functions that name another object first.
+macro_rules! regv_of {
+    ($e:ident, $w:ident, $name:expr, |$x:ident, $id:ident, $v:ident| $b:expr) => {{
+        reg!($e, $w, $name, |$x, i: i64, $v: Vec3| { let $id = i as Id; $b });
+        reg!($e, $w, $name, |$x, i: i64, a: Dynamic, b: Dynamic, c: Dynamic| { let ($id, $v) = (i as Id, Vec3::new(n(a), n(b), n(c))); $b });
     }};
 }
 
@@ -485,6 +493,8 @@ fn engine(w: &Rc<RefCell<World>>) -> Engine {
     reg!(e, w, "name_of", |w, i: i64| w.o(i as Id).map_or(String::new(), |o| o.name.clone()));
     reg!(e, w, "tag_of", |w, i: i64| w.o(i as Id).map_or(String::new(), |o| o.tag.clone()));
     reg!(e, w, "position_of", |w, i: i64| w.w(i as Id).w_axis.truncate());
+    reg!(e, w, "child", |w, s: &str| subtree(&w.objs, w.cur).into_iter().skip(1).find(|i| w.ix.get(i).is_some_and(|k| w.objs[*k].name == s)).unwrap_or(0) as i64);
+    regv_of!(e, w, "set_rotation_of", |w, id, v| { if let Some(o) = w.o(id) { o.rot = v } w.sync(id) });
     reg!(e, w, "set_position_of", |w, i: i64, v: Vec3| w.set_pos(i as Id, v));
     reg!(e, w, "instantiate", |w, s: &str, v: Vec3| w.spawn(s, v) as i64);
     reg!(e, w, "destroy", |w| w.dead.push(w.cur));

@@ -1,14 +1,15 @@
 [package]
-name = "runity"
+name = "snake-engine"
 version = "0.1.0"
 edition = "2024"
 description = "A touch-first 3D game engine and editor for phones, written in Rust"
 
 [lib]
+name = "snake_engine"
 crate-type = ["cdylib", "rlib"]
 
 [[bin]]
-name = "runity"
+name = "snake-engine"
 path = "src/main.rs"
 
 [dependencies]
@@ -18,7 +19,7 @@ rapier3d = "0.36"
 rhai = { version = "1", features = ["f32_float"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tga", "webp"] }
 log = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]

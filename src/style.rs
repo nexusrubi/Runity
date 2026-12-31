@@ -1,17 +1,17 @@
 //! Dark editor theme and hand drawn icons.
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Stroke, TextStyle, Vec2, pos2, vec2};
 
-pub const BG: Color32 = Color32::from_rgb(56, 56, 56);
-pub const DARK: Color32 = Color32::from_rgb(40, 40, 40);
-pub const LINE: Color32 = Color32::from_rgb(25, 25, 25);
-pub const FIELD: Color32 = Color32::from_rgb(42, 42, 42);
-pub const HEAD: Color32 = Color32::from_rgb(62, 62, 62);
-pub const SEL: Color32 = Color32::from_rgb(44, 93, 135);
-pub const BTN: Color32 = Color32::from_rgb(88, 88, 88);
-pub const TXT: Color32 = Color32::from_rgb(210, 210, 210);
-pub const DIM: Color32 = Color32::from_rgb(150, 150, 150);
-pub const BLUE: Color32 = Color32::from_rgb(58, 121, 187);
-pub const RED: Color32 = Color32::from_rgb(235, 88, 75);
+pub const BG: Color32 = Color32::from_rgb(24, 26, 31);
+pub const DARK: Color32 = Color32::from_rgb(17, 18, 22);
+pub const LINE: Color32 = Color32::from_rgb(10, 11, 14);
+pub const FIELD: Color32 = Color32::from_rgb(13, 14, 18);
+pub const HEAD: Color32 = Color32::from_rgb(33, 36, 43);
+pub const SEL: Color32 = Color32::from_rgb(92, 24, 31);
+pub const BTN: Color32 = Color32::from_rgb(42, 45, 54);
+pub const TXT: Color32 = Color32::from_rgb(222, 224, 230);
+pub const DIM: Color32 = Color32::from_rgb(136, 141, 153);
+pub const ACCENT: Color32 = Color32::from_rgb(229, 32, 42);
+pub const RED: Color32 = Color32::from_rgb(255, 122, 104);
 pub const YELLOW: Color32 = Color32::from_rgb(245, 193, 60);
 pub const AXES: [Color32; 3] = [Color32::from_rgb(232, 80, 60), Color32::from_rgb(140, 210, 60), Color32::from_rgb(70, 130, 245)];
 
@@ -30,32 +30,35 @@ pub fn apply(ctx: &egui::Context) {
             (TextStyle::Monospace, FontId::monospace(13.0)),
         ]
         .into();
-        s.spacing.item_spacing = vec2(4.0, 3.0);
-        s.spacing.button_padding = vec2(6.0, 2.0);
-        s.spacing.interact_size = vec2(24.0, 20.0);
-        s.spacing.icon_width = 14.0;
+        s.spacing.item_spacing = vec2(5.0, 4.0);
+        s.spacing.button_padding = vec2(8.0, 3.0);
+        s.spacing.interact_size = vec2(26.0, 24.0);
+        s.spacing.icon_width = 17.0;
         s.interaction.selectable_labels = false;
         let v = &mut s.visuals;
         v.panel_fill = BG;
         v.window_fill = BG;
         v.extreme_bg_color = FIELD;
         v.faint_bg_color = DARK;
-        v.window_corner_radius = CornerRadius::same(4);
-        v.menu_corner_radius = CornerRadius::same(3);
-        v.window_stroke = Stroke::new(1.0, LINE);
-        v.selection.bg_fill = SEL;
+        v.window_corner_radius = CornerRadius::same(12);
+        v.menu_corner_radius = CornerRadius::same(10);
+        v.window_stroke = Stroke::new(1.0, Color32::from_rgb(46, 50, 60));
+        v.selection.bg_fill = Color32::from_rgb(150, 26, 34);
+        v.slider_trailing_fill = true;
+        v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(140) };
+        v.window_shadow = v.popup_shadow;
         v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
         v.hyperlink_color = Color32::from_rgb(110, 170, 230);
         let w = &mut v.widgets;
-        for (x, fill) in [(&mut w.noninteractive, BG), (&mut w.inactive, BTN), (&mut w.hovered, Color32::from_rgb(103, 103, 103)), (&mut w.active, BLUE), (&mut w.open, HEAD)] {
+        for (x, fill) in [(&mut w.noninteractive, BG), (&mut w.inactive, BTN), (&mut w.hovered, Color32::from_rgb(56, 60, 71)), (&mut w.active, ACCENT), (&mut w.open, HEAD)] {
             x.bg_fill = fill;
             x.weak_bg_fill = fill;
             x.fg_stroke = Stroke::new(1.0, TXT);
-            x.corner_radius = CornerRadius::same(3);
+            x.corner_radius = CornerRadius::same(6);
             x.expansion = 0.0;
             x.bg_stroke = Stroke::NONE;
         }
-        w.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+        w.noninteractive.bg_stroke = Stroke::new(1.0, HEAD);
     });
 }
 
@@ -87,6 +90,22 @@ pub enum Icon {
     Warn,
     Error,
     Empty,
+    Undo,
+    Redo,
+    Menu,
+    Left,
+    Bottom,
+    Right,
+    Magnet,
+    Globe,
+    Grid,
+    Eye,
+    Focus,
+    Copy,
+    Trash,
+    Plus,
+    Book,
+    Chevron,
 }
 
 pub fn icon(p: &egui::Painter, r: Rect, i: Icon, c: Color32) {
@@ -199,6 +218,76 @@ pub fn icon(p: &egui::Painter, r: Rect, i: Icon, c: Color32) {
             p.rect_filled(bx(-0.8, 0.0, 0.0, 0.8), 0.0, c);
             line(at(0.05, -0.05), at(0.5, -0.5));
         }
+        Icon::Undo | Icon::Redo => {
+            let d = if i == Icon::Undo { 1.0 } else { -1.0 };
+            let v: Vec<_> = (0..=14).map(|k| -1.57 + k as f32 / 14.0 * 3.14).map(|a: f32| at((a.cos() * 0.5 + 0.2) * d, a.sin() * 0.5 + 0.15)).collect();
+            p.add(egui::Shape::line(v, st));
+            line(at(0.2 * d, -0.35), at(-0.5 * d, -0.35));
+            line(at(0.2 * d, 0.65), at(-0.35 * d, 0.65));
+            poly(vec![at(-0.95 * d, -0.35), at(-0.4 * d, -0.78), at(-0.4 * d, 0.08)], c);
+        }
+        Icon::Menu => {
+            for y in [-0.5, 0.0, 0.5] {
+                line(at(-0.7, y), at(0.7, y));
+            }
+        }
+        Icon::Left | Icon::Bottom | Icon::Right => {
+            p.rect_stroke(bx(-0.85, -0.7, 0.85, 0.7), s * 0.22, st, egui::StrokeKind::Middle);
+            let b = match i { Icon::Left => bx(-0.72, -0.57, -0.2, 0.57), Icon::Right => bx(0.2, -0.57, 0.72, 0.57), _ => bx(-0.72, 0.1, 0.72, 0.57) };
+            p.rect_filled(b, 1.0, c);
+        }
+        Icon::Magnet => {
+            let v: Vec<_> = (0..=12).map(|k| k as f32 / 12.0 * 3.14).map(|a: f32| at(a.cos() * 0.5, a.sin() * 0.5 + 0.15)).collect();
+            let w = Stroke::new(s * 0.36, c);
+            p.add(egui::Shape::line(v, w));
+            for x in [-0.5, 0.5] {
+                p.line_segment([at(x, 0.2), at(x, -0.3)], w);
+                p.line_segment([at(x, -0.42), at(x, -0.75)], Stroke::new(s * 0.36, c.gamma_multiply(0.55)));
+            }
+        }
+        Icon::Globe => {
+            p.circle_stroke(o, s * 0.8, st);
+            p.add(egui::Shape::ellipse_stroke(o, vec2(s * 0.35, s * 0.8), st));
+            line(at(-0.8, 0.), at(0.8, 0.));
+        }
+        Icon::Grid => {
+            for k in [-0.7, 0.0, 0.7] {
+                line(at(k, -0.7), at(k, 0.7));
+                line(at(-0.7, k), at(0.7, k));
+            }
+        }
+        Icon::Eye => {
+            p.add(egui::Shape::ellipse_stroke(o, vec2(s * 0.9, s * 0.52), st));
+            p.circle_filled(o, s * 0.28, c);
+        }
+        Icon::Focus => {
+            for (x, y) in [(-0.75, -0.75), (0.75, -0.75), (0.75, 0.75), (-0.75, 0.75)] {
+                line(at(x, y), at(x * 0.4, y));
+                line(at(x, y), at(x, y * 0.4));
+            }
+            p.circle_filled(o, s * 0.22, c);
+        }
+        Icon::Copy => {
+            p.rect_stroke(bx(-0.75, -0.75, 0.3, 0.3), s * 0.15, st, egui::StrokeKind::Middle);
+            p.rect_filled(bx(-0.2, -0.2, 0.8, 0.8), s * 0.15, c);
+        }
+        Icon::Trash => {
+            line(at(-0.75, -0.55), at(0.75, -0.55));
+            line(at(-0.25, -0.8), at(0.25, -0.8));
+            poly(vec![at(-0.55, -0.35), at(0.55, -0.35), at(0.42, 0.85), at(-0.42, 0.85)], c);
+        }
+        Icon::Plus => {
+            line(at(-0.7, 0.), at(0.7, 0.));
+            line(at(0., -0.7), at(0., 0.7));
+        }
+        Icon::Book => {
+            poly(vec![at(-0.9, -0.6), at(-0.08, -0.4), at(-0.08, 0.75), at(-0.9, 0.5)], c);
+            poly(vec![at(0.9, -0.6), at(0.08, -0.4), at(0.08, 0.75), at(0.9, 0.5)], c.gamma_multiply(0.65));
+        }
+        Icon::Chevron => {
+            line(at(-0.25, -0.55), at(0.3, 0.));
+            line(at(0.3, 0.), at(-0.25, 0.55));
+        }
         Icon::Play => poly(vec![at(-0.55, -0.75), at(0.8, 0.), at(-0.55, 0.75)], c),
         Icon::Pause => {
             p.rect_filled(bx(-0.6, -0.7, -0.15, 0.7), 0.0, c);
@@ -233,8 +322,8 @@ impl Ignore for egui::layers::ShapeIdx {
 pub fn icon_button(ui: &mut egui::Ui, i: Icon, on: bool, size: f32, tip: &str) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(size + 6.0, size), egui::Sense::click());
     let fill = if on { SEL } else if resp.hovered() { BTN } else { HEAD };
-    ui.painter().rect_filled(r, 3.0, fill);
-    icon(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(size * 0.62)), i, if on { Color32::WHITE } else { TXT });
+    ui.painter().rect_filled(r, 7.0, fill);
+    icon(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(size * 0.56)), i, if on { Color32::WHITE } else { TXT });
     resp.on_hover_text(tip)
 }
 /// Fits long text on one line, ending with an ellipsis.
@@ -244,4 +333,49 @@ pub fn clipped_text(ui: &egui::Ui, r: Rect, t: &str, font: f32, c: Color32, cent
     let g = ui.painter().layout_job(job);
     let x = if center { r.center().x - g.size().x * 0.5 } else { r.left() };
     ui.painter().galley(pos2(x, r.center().y - g.size().y * 0.5), g, c);
+}
+
+/// Every kind of thing has its own colour, so lists are quick to scan.
+pub fn tint(i: Icon) -> Color32 {
+    match i {
+        Icon::Cube | Icon::Prefab => Color32::from_rgb(120, 170, 255),
+        Icon::Light => Color32::from_rgb(255, 209, 92),
+        Icon::Camera => Color32::from_rgb(110, 222, 190),
+        Icon::Script => Color32::from_rgb(150, 220, 120),
+        Icon::Particles => Color32::from_rgb(255, 150, 80),
+        Icon::Ui => Color32::from_rgb(214, 150, 255),
+        Icon::Terrain => Color32::from_rgb(130, 200, 110),
+        Icon::Body => Color32::from_rgb(255, 130, 150),
+        Icon::Animation => Color32::from_rgb(255, 120, 200),
+        _ => TXT,
+    }
+}
+/// Rounds the corners of a 3D view by painting over them.
+pub fn round_mask(p: &egui::Painter, r: Rect, rad: f32, c: Color32) {
+    let mut m = egui::Mesh::default();
+    for (q, sx, sy) in [(r.left_top(), 1.0, 1.0), (r.right_top(), -1.0, 1.0), (r.right_bottom(), -1.0, -1.0), (r.left_bottom(), 1.0, -1.0)] {
+        let base = m.vertices.len() as u32;
+        m.colored_vertex(q - vec2(sx, sy), c);
+        for k in 0..=8 {
+            let a = k as f32 / 8.0 * std::f32::consts::FRAC_PI_2;
+            m.colored_vertex(q + vec2(sx * rad * (1.0 - a.cos()), sy * rad * (1.0 - a.sin())), c);
+            if k > 0 {
+                m.add_triangle(base, base + k, base + k + 1);
+            }
+        }
+    }
+    p.add(egui::Shape::mesh(m));
+}
+/// A dark see-through strip for controls that float over a 3D view.
+pub fn float_bar(ui: &mut egui::Ui, r: Rect, vertical: bool, add: impl FnOnce(&mut egui::Ui)) {
+    ui.painter().rect(r, 11.0, Color32::from_rgba_unmultiplied(17, 18, 22, 225), Stroke::new(1.0, Color32::from_white_alpha(22)), egui::StrokeKind::Inside);
+    let l = if vertical { egui::Layout::top_down(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
+    ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink(4.0)).layout(l), |ui| {
+        ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+        add(ui);
+    });
+}
+/// The main action on a page.
+pub fn primary(ui: &mut egui::Ui, t: &str, size: Vec2) -> egui::Response {
+    ui.add_sized(size, egui::Button::new(egui::RichText::new(t).size(14.0).color(Color32::WHITE)).fill(ACCENT).corner_radius(9.0))
 }

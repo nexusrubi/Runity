@@ -194,7 +194,7 @@ impl Editor {
             grid: true,
             gizmos: true,
             maximize: true,
-            panels: [true; 3],
+            panels: [true, true, false],
             center: Center::Scene,
             bottom: Bottom::Project,
             win: None,
@@ -282,7 +282,14 @@ impl Editor {
         let Some(p) = self.p.prefabs.get(i).cloned() else { return };
         let new = instantiate(&p.objects, &mut self.p.next_id);
         let at = new.first().map(|o| o.pos + Vec3::new(self.cam.target.x, 0.0, self.cam.target.z).round());
+        let parents: Vec<Id> = new.iter().filter_map(|o| o.parent).collect();
+        let bean = p.name.contains("Bean");
         self.insert(new, None, at);
+        self.folded.extend(parents);
+        if bean {
+            self.focus();
+            self.cam.dist = 6.0;
+        }
     }
     fn tree(&self, id: Id) -> Vec<Object> {
         let objs = self.objs();
@@ -422,40 +429,40 @@ impl Editor {
         }
         self.tick(&ctx, io);
 
-        let bar = |c| egui::Frame::new().fill(c).inner_margin(egui::Margin::symmetric(6, 2));
         let full = self.game.is_some() && self.maximize && self.center == Center::Game;
-        if !full {
-            egui::Panel::top("menu").exact_size(24.0).resizable(false).frame(bar(DARK)).show(ui, |ui| exit = self.menus(ui, io));
-        }
-        egui::Panel::top("toolbar").exact_size(28.0).resizable(false).frame(bar(LINE)).show(ui, |ui| self.toolbar(ui, full));
         // Give the space to what is being typed while the keyboard is open.
         let typing = io.keyboard.visible();
-        let coding = typing && self.center == Center::Code;
+        let coding = self.center == Center::Code && (typing || ui.available_width() < 1150.0);
+        let small = ui.available_height() < 560.0;
+        let card = |m: egui::Margin| egui::Frame::new().fill(BG).corner_radius(11).outer_margin(m);
         if !full {
-            egui::Panel::bottom("status").exact_size(19.0).resizable(false).frame(bar(LINE)).show(ui, |ui| self.status(ui));
+            ui.painter().rect_filled(ui.max_rect(), 0.0, LINE);
+            egui::Panel::top("bar").exact_size(42.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 5))).show(ui, |ui| exit = self.top_bar(ui, io));
             let w = ui.available_width();
-            let plain = egui::Frame::new().fill(BG);
             if self.panels[1] && !coding {
-                egui::Panel::right("inspector").default_size((w * 0.27).clamp(220.0, 330.0)).size_range(190.0..=w * 0.45).frame(plain).show(ui, |ui| self.inspector(ui));
+                egui::Panel::right("inspector").show_separator_line(false).default_size((w * 0.26).clamp(236.0, 340.0)).size_range(200.0..=w * 0.45).frame(card(egui::Margin { left: 2, right: 6, top: 0, bottom: 6 })).show(ui, |ui| self.inspector(ui));
+            }
+            if self.panels[0] && !coding {
+                egui::Panel::left("hierarchy").show_separator_line(false).default_size((w * 0.17).clamp(164.0, 250.0)).size_range(130.0..=w * 0.35).frame(card(egui::Margin { left: 6, right: 2, top: 0, bottom: 6 })).show(ui, |ui| self.hierarchy(ui, io));
             }
             if self.panels[2] && !typing {
                 let h = ui.available_height();
-                egui::Panel::bottom("bottom").default_size(h * 0.36).size_range(60.0..=h * 0.75).frame(plain).show(ui, |ui| self.bottom_panel(ui, io));
-            }
-            if self.panels[0] && !coding {
-                egui::Panel::left("hierarchy").default_size((w * 0.18).clamp(150.0, 240.0)).size_range(120.0..=w * 0.35).frame(plain).show(ui, |ui| self.hierarchy(ui, io));
+                egui::Panel::bottom("bottom").show_separator_line(false).default_size(h * if small { 0.45 } else { 0.34 }).size_range(90.0..=h * 0.75).frame(card(egui::Margin { left: 4, right: 4, top: 2, bottom: 6 })).show(ui, |ui| self.bottom_panel(ui, io));
             }
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
-            if !full {
-                let mut c = self.center;
-                tab_strip(ui, &[(Center::Scene, "Scene", Icon::Scene), (Center::Game, "Game", Icon::Play), (Center::Code, "Code", Icon::Script)], &mut c);
-                self.center = c;
-            }
+        let edge = if full { egui::Margin::ZERO } else { egui::Margin { left: 4, right: 4, top: 0, bottom: 6 } };
+        egui::CentralPanel::default().frame(card(edge)).show(ui, |ui| {
+            let r = ui.max_rect();
             match self.center {
                 Center::Scene => self.scene_view(ui, io),
                 Center::Game => self.game_view(ui, io),
                 Center::Code => self.code_view(ui),
+            }
+            if full {
+                let b = Rect::from_min_size(pos2(r.right() - 122.0, r.top() + 10.0), vec2(112.0, 38.0));
+                float_bar(ui, b, false, |ui| self.transport(ui));
+            } else {
+                round_mask(ui.painter(), r, 11.0, LINE);
             }
         });
         self.windows(&ctx, io);
@@ -481,10 +488,92 @@ impl Editor {
         exit
     }
 
-    fn menus(&mut self, ui: &mut Ui, io: &mut Io) -> bool {
+    /// The one bar at the top: menus, views, play controls, history and panel switches.
+    fn top_bar(&mut self, ui: &mut Ui, io: &mut Io) -> bool {
+        let r = ui.max_rect();
         let mut exit = false;
-        egui::MenuBar::new().ui(ui, |ui| {
-            let item = |ui: &mut Ui, t: &str| ui.add(egui::Button::new(t).min_size(vec2(170.0, 24.0))).clicked();
+        ui.horizontal_centered(|ui| {
+            let (l, home) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+            if home.on_hover_text("Back to projects").clicked() {
+                exit = true;
+            }
+            egui::Image::new(&self.logo).paint_at(ui, l.shrink(3.0));
+            if r.width() >= 1400.0 {
+                egui::MenuBar::new().ui(ui, |ui| exit |= self.menu_items(ui, io));
+            } else {
+                let b = ui.scope(|ui| {
+                    ui.spacing_mut().button_padding = vec2(9.0, 7.0);
+                    ui.menu_button("      ", |ui| exit |= self.menu_items(ui, io)).response
+                });
+                icon(ui.painter(), Rect::from_center_size(b.inner.rect.center(), Vec2::splat(17.0)), Icon::Menu, TXT);
+            }
+            ui.add_space(4.0);
+            for (c, n, i) in [(Center::Scene, "Scene", Icon::Scene), (Center::Game, "Game", Icon::Play), (Center::Code, "Code", Icon::Script)] {
+                let on = self.center == c;
+                let (q, resp) = ui.allocate_exact_size(vec2(68.0, 32.0), Sense::click());
+                if on || resp.hovered() {
+                    ui.painter().rect_filled(q, 8.0, if on { HEAD } else { BG });
+                }
+                if on {
+                    ui.painter().rect_filled(Rect::from_center_size(pos2(q.center().x, q.bottom() - 2.0), vec2(26.0, 2.5)), 1.5, ACCENT);
+                }
+                let col = if on { Color32::WHITE } else { DIM };
+                icon(ui.painter(), Rect::from_center_size(q.left_center() + vec2(16.0, 0.0), Vec2::splat(13.0)), i, col);
+                ui.painter().text(q.left_center() + vec2(27.0, 0.0), Align2::LEFT_CENTER, n, FontId::proportional(12.5), col);
+                if resp.clicked() {
+                    self.center = c;
+                }
+            }
+        });
+        let mid = Rect::from_center_size(r.center(), vec2(112.0, 38.0));
+        float_bar(ui, mid, false, |ui| self.transport(ui));
+        let end = Rect::from_min_max(pos2(r.center().x + 70.0, r.top()), r.right_bottom());
+        ui.scope_builder(egui::UiBuilder::new().max_rect(end).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            for (i, ic, n) in [(1, Icon::Right, "Inspector"), (2, Icon::Bottom, "Project and Console"), (0, Icon::Left, "Hierarchy")] {
+                let b = icon_button(ui, ic, self.panels[i], 30.0, n);
+                if b.clicked() {
+                    self.panels[i] = !self.panels[i];
+                }
+                let errors = self.all_logs().iter().filter(|l| l.level == Level::Error).count();
+                if i == 2 && errors > 0 {
+                    ui.painter().circle_filled(b.rect.right_top() + vec2(-4.0, 5.0), 4.0, RED);
+                }
+            }
+            ui.add_space(6.0);
+            for (back, ic, n, on) in [(false, Icon::Redo, "Redo", !self.redo.is_empty()), (true, Icon::Undo, "Undo", !self.undo.is_empty())] {
+                ui.add_enabled_ui(on && self.game.is_none(), |ui| {
+                    if icon_button(ui, ic, false, 30.0, n).clicked() {
+                        self.history(back);
+                    }
+                });
+            }
+            if ui.available_width() > 90.0 {
+                let t = if self.saved { "Saved" } else { "Not saved" };
+                ui.label(RichText::new(t).size(11.0).color(if self.saved { DIM } else { RED }));
+            }
+        });
+        exit
+    }
+
+    fn transport(&mut self, ui: &mut Ui) {
+        let on = self.game.is_some();
+        let (r, resp) = ui.allocate_exact_size(vec2(38.0, 30.0), Sense::click());
+        ui.painter().rect_filled(r, 8.0, if on { Color32::WHITE } else { ACCENT });
+        icon(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(15.0)), if on { Icon::Stop } else { Icon::Play }, if on { ACCENT } else { Color32::WHITE });
+        if resp.on_hover_text("Play").clicked() {
+            self.play();
+        }
+        if icon_button(ui, Icon::Pause, self.paused, 25.0, "Pause").clicked() {
+            self.paused = !self.paused;
+        }
+        if icon_button(ui, Icon::Step, false, 25.0, "Step one frame").clicked() {
+            (self.paused, self.step) = (true, true);
+        }
+    }
+
+    fn menu_items(&mut self, ui: &mut Ui, io: &mut Io) -> bool {
+        let mut exit = false;
+        let item = |ui: &mut Ui, t: &str| ui.add(egui::Button::new(t).min_size(vec2(170.0, 27.0))).clicked();
             ui.menu_button("File", |ui| {
                 if item(ui, "New Scene") {
                     self.new_scene();
@@ -589,7 +678,7 @@ impl Editor {
                     (self.panels[2], self.bottom) = (true, Bottom::Console);
                 }
                 if item(ui, "Reset Layout") {
-                    self.panels = [true; 3];
+                    self.panels = [true, true, false];
                     ui.ctx().memory_mut(|m| m.reset_areas());
                     io.zoom_pref = 1.0;
                 }
@@ -598,19 +687,23 @@ impl Editor {
                 if item(ui, "Scripting Reference") {
                     self.win = Some(Win::Api);
                 }
-                if item(ui, "About Runity") {
+                if item(ui, "About Snake Engine") {
                     self.win = Some(Win::About);
                 }
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("{} - {}", self.p.name, self.p.scenes[self.scene].name)).color(DIM));
-            });
-        });
         exit
     }
 
     fn object_menu(&mut self, ui: &mut Ui) {
-        let item = |ui: &mut Ui, t: &str| ui.add(egui::Button::new(t).min_size(vec2(150.0, 24.0))).clicked();
+        let item = |ui: &mut Ui, t: &str| ui.add(egui::Button::new(t).min_size(vec2(150.0, 27.0))).clicked();
+        for n in ["Bean", "Player Bean"] {
+            if let Some(i) = self.p.prefabs.iter().position(|p| p.name == n)
+                && item(ui, n)
+            {
+                self.add_prefab(i);
+            }
+        }
+        ui.separator();
         if item(ui, "Create Empty") {
             self.create(None, |b| { b.add("GameObject", [0.0; 3], vec![]); });
         }
@@ -620,7 +713,7 @@ impl Editor {
             self.create(Some(s), |b| { b.add("GameObject", [0.0; 3], vec![]); });
         }
         ui.menu_button("3D Object", |ui| {
-            for m in mesh::PRIMITIVES {
+            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| for m in mesh::PRIMITIVES {
                 if item(ui, m) {
                     let y = match m {
                         "Plane" => 0.0,
@@ -629,7 +722,7 @@ impl Editor {
                     };
                     self.create(None, |b| { b.solid(m, m, "Default", [0.0, y, 0.0], [1.0; 3]); });
                 }
-            }
+            });
             ui.separator();
             if item(ui, "Terrain") {
                 self.create(None, |b| { b.add("Terrain", [0.0; 3], vec![Comp::Terrain(Terrain::default()), Comp::Collider(Collider::new(Shape::Mesh))]); });
@@ -702,81 +795,12 @@ impl Editor {
         }
     }
 
-    fn toolbar(&mut self, ui: &mut Ui, full: bool) {
-        let r = ui.max_rect();
-        ui.horizontal(|ui| {
-            if full {
-                ui.label(RichText::new(&self.p.name).color(DIM));
-                return;
-            }
-            for (t, i, n) in [(Tool::Hand, Icon::Hand, "Hand (Q)"), (Tool::Move, Icon::Move, "Move (W)"), (Tool::Rotate, Icon::Rotate, "Rotate (E)"), (Tool::Scale, Icon::Scale, "Scale (R)")] {
-                if icon_button(ui, i, self.tool == t, 23.0, n).clicked() {
-                    self.tool = t;
-                }
-            }
-            ui.add_space(6.0);
-            if ui.add(egui::Button::new(if self.local { "Local" } else { "Global" }).min_size(vec2(50.0, 22.0))).clicked() {
-                self.local = !self.local;
-            }
-            if ui.add(egui::Button::new("Snap").selected(self.snapping).min_size(vec2(42.0, 22.0))).clicked() {
-                self.snapping = !self.snapping;
-            }
-        });
-        let mid = Rect::from_center_size(r.center(), vec2(96.0, 24.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(mid), |ui| {
-            ui.horizontal(|ui| {
-                let on = self.game.is_some();
-                if icon_button(ui, if on { Icon::Stop } else { Icon::Play }, on, 23.0, "Play").clicked() {
-                    self.play();
-                }
-                if icon_button(ui, Icon::Pause, self.paused, 23.0, "Pause").clicked() {
-                    self.paused = !self.paused;
-                }
-                if icon_button(ui, Icon::Step, false, 23.0, "Step one frame").clicked() {
-                    (self.paused, self.step) = (true, true);
-                }
-            });
-        });
-        if full {
-            return;
-        }
-        let end = Rect::from_min_max(pos2(r.center().x + 60.0, r.top()), r.right_bottom());
-        ui.scope_builder(egui::UiBuilder::new().max_rect(end).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-            for (i, n) in [(1, "Inspector"), (2, "Project"), (0, "Hierarchy")] {
-                if ui.add(egui::Button::new(n).selected(self.panels[i]).min_size(vec2(40.0, 22.0))).clicked() {
-                    self.panels[i] = !self.panels[i];
-                }
-            }
-            if ui.add_enabled(!self.redo.is_empty() && self.game.is_none(), egui::Button::new("Redo").min_size(vec2(36.0, 22.0))).clicked() {
-                self.history(false);
-            }
-            if ui.add_enabled(!self.undo.is_empty() && self.game.is_none(), egui::Button::new("Undo").min_size(vec2(36.0, 22.0))).clicked() {
-                self.history(true);
-            }
-        });
-    }
-
     fn all_logs(&self) -> Vec<Log> {
         let mut l = self.logs.clone();
         if let Some(g) = &self.game {
             l.extend(g.w.borrow().logs.iter().cloned());
         }
         l
-    }
-
-    fn status(&mut self, ui: &mut Ui) {
-        let last = self.all_logs().pop();
-        ui.horizontal(|ui| {
-            if let Some(l) = last {
-                let c = [TXT, YELLOW, RED][l.level as usize];
-                if ui.add(egui::Label::new(RichText::new(&l.msg).color(c).size(11.0)).truncate().sense(Sense::click())).clicked() {
-                    (self.panels[2], self.bottom) = (true, Bottom::Console);
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(if self.game.is_some() { "Playing" } else if self.saved { "Saved" } else { "Not saved" }).size(11.0).color(DIM));
-            });
-        });
     }
 
     // ---- hierarchy ----
@@ -786,8 +810,7 @@ impl Editor {
         tab_strip(ui, &[(0, "Hierarchy", Icon::Folder)], &mut one);
         ui.horizontal(|ui| {
             ui.add_space(3.0);
-            ui.menu_button(RichText::new("+").size(16.0), |ui| self.object_menu(ui));
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search").desired_width(ui.available_width() - 6.0));
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search objects").margin(vec2(8.0, 5.0)).desired_width(ui.available_width() - 8.0));
         });
         let objs = self.objs();
         let mut act: Option<(u8, Id)> = None;
@@ -796,8 +819,7 @@ impl Editor {
             ui.spacing_mut().item_spacing.y = 0.0;
             // The scene itself is the first row; dropping on it removes the parent.
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-            ui.painter().rect_filled(r, 0.0, HEAD);
-            icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(12.0, 0.0), Vec2::splat(13.0)), Icon::Scene, TXT);
+            icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(12.0, 0.0), Vec2::splat(14.0)), Icon::Scene, ACCENT);
             ui.painter().text(r.left_center() + vec2(24.0, 0.0), Align2::LEFT_CENTER, &self.p.scenes[self.scene].name, FontId::proportional(12.0), Color32::WHITE);
             if resp.clicked() {
                 self.sel = None;
@@ -827,10 +849,14 @@ impl Editor {
             for (i, d) in rows {
                 let o = &objs[i];
                 let sense = if io.touch { Sense::click() } else { Sense::click_and_drag() };
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), sense);
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), sense);
                 let on = self.sel == Some(o.id);
                 if on || resp.hovered() {
-                    ui.painter().rect_filled(r, 0.0, if on { SEL } else { HEAD });
+                    let q = r.shrink2(vec2(4.0, 1.0));
+                    ui.painter().rect_filled(q, 6.0, if on { SEL } else { HEAD });
+                    if on {
+                        ui.painter().rect_filled(Rect::from_min_size(q.left_top() + vec2(0.0, 5.0), vec2(3.0, q.height() - 10.0)), 1.5, ACCENT);
+                    }
                 }
                 let x = r.left() + 16.0 + d as f32 * 12.0;
                 if objs.iter().any(|c| c.parent == Some(o.id)) {
@@ -839,7 +865,7 @@ impl Editor {
                     ui.painter().add(egui::Shape::convex_polygon(v, DIM, Stroke::NONE));
                 }
                 let c = if !o.active { DIM } else if on { Color32::WHITE } else { TXT };
-                icon(ui.painter(), Rect::from_center_size(pos2(x + 8.0, r.center().y), Vec2::splat(13.0)), object_icon(o), c);
+                icon(ui.painter(), Rect::from_center_size(pos2(x + 8.0, r.center().y), Vec2::splat(14.0)), object_icon(o), if o.active { tint(object_icon(o)) } else { DIM });
                 clipped_text(ui, Rect::from_min_max(pos2(x + 18.0, r.top()), r.max), &o.name, 12.0, c, false);
                 if resp.clicked() {
                     let on_arrow = resp.interact_pointer_pos().is_some_and(|p| p.x < x);
@@ -858,7 +884,7 @@ impl Editor {
                 if !io.touch {
                     resp.dnd_set_drag_payload(o.id);
                     if resp.dnd_hover_payload::<Id>().is_some() {
-                        ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, BLUE), StrokeKind::Inside);
+                        ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
                     }
                     if let Some(p) = resp.dnd_release_payload::<Id>() {
                         moved = Some((*p, Some(o.id)));
@@ -1014,25 +1040,66 @@ impl Editor {
         }
         p.text(oc + vec2(0.0, 42.0), Align2::CENTER_CENTER, if self.cam.ortho { "Iso" } else { "Persp" }, FontId::proportional(11.0), Color32::WHITE);
 
-        // View options.
-        let bar = Rect::from_min_size(rect.left_top() + vec2(6.0, 6.0), vec2(230.0, 24.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
-            ui.horizontal(|ui| {
-                for (v, n) in [(&mut self.grid, "Grid"), (&mut self.gizmos, "Gizmos")] {
-                    if ui.add(egui::Button::new(n).selected(*v).min_size(vec2(44.0, 22.0))).clicked() {
-                        *v = !*v;
-                    }
+        // Tools, floating on the left.
+        let n = 8.0 * 33.0 + 8.0;
+        let rail = Rect::from_min_size(pos2(rect.left() + 8.0, (rect.center().y - n * 0.5).max(rect.top() + 6.0)), vec2(44.0, n.min(rect.height() - 12.0)));
+        float_bar(ui, rail, true, |ui| {
+            let sz = ((rail.height() - 8.0) / 8.0 - 3.0).min(30.0);
+            for (t, i, n) in [(Tool::Hand, Icon::Hand, "Hand (Q)"), (Tool::Move, Icon::Move, "Move (W)"), (Tool::Rotate, Icon::Rotate, "Rotate (E)"), (Tool::Scale, Icon::Scale, "Scale (R)")] {
+                if icon_button(ui, i, self.tool == t, sz, n).clicked() {
+                    self.tool = t;
                 }
-                if let Some(s) = self.sel {
-                    if ui.add(egui::Button::new("Frame").min_size(vec2(44.0, 22.0))).clicked() {
-                        self.focus();
+            }
+            for (v, i, n) in [(&mut self.local, Icon::Globe, "Move along the object's own axes"), (&mut self.snapping, Icon::Magnet, "Snap to steps"), (&mut self.grid, Icon::Grid, "Grid"), (&mut self.gizmos, Icon::Eye, "Gizmos")] {
+                if icon_button(ui, i, *v, sz, n).clicked() {
+                    *v = !*v;
+                }
+            }
+        });
+        // What you can do with the selected object.
+        if let (Some(i), Some(s)) = (picked, self.sel) {
+            let name: String = objs[i].name.chars().take(16).collect();
+            let w = 126.0 + name.chars().count() as f32 * 7.2;
+            let b = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 28.0), vec2(w, 40.0));
+            float_bar(ui, b, false, |ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new(name).color(Color32::WHITE));
+                if icon_button(ui, Icon::Focus, false, 30.0, "Frame (F)").clicked() {
+                    self.focus();
+                }
+                if self.game.is_none() {
+                    if icon_button(ui, Icon::Copy, false, 30.0, "Duplicate").clicked() {
+                        self.duplicate(s);
                     }
-                    if self.game.is_none() && ui.add(egui::Button::new("Delete").min_size(vec2(44.0, 22.0))).clicked() {
+                    if icon_button(ui, Icon::Trash, false, 30.0, "Delete").clicked() {
                         self.delete(s);
                     }
                 }
             });
-        });
+        }
+        // Add anything.
+        if self.game.is_none() {
+            let b = Rect::from_min_size(rect.right_bottom() - vec2(56.0, 56.0), Vec2::splat(46.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(b), |ui| {
+                let v = ui.visuals_mut();
+                for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.open, &mut v.widgets.active] {
+                    w.weak_bg_fill = ACCENT;
+                    w.corner_radius = egui::CornerRadius::same(23);
+                }
+                ui.spacing_mut().button_padding = vec2(11.0, 15.0);
+                let m = ui.menu_button("      ", |ui| self.object_menu(ui));
+                icon(ui.painter(), Rect::from_center_size(m.response.rect.center(), Vec2::splat(20.0)), Icon::Plus, Color32::WHITE);
+            });
+        }
+        // The newest message.
+        if let Some(l) = self.all_logs().pop().filter(|l| l.level != Level::Info) {
+            let b = Rect::from_min_size(rect.left_top() + vec2(60.0, 8.0), vec2((rect.width() - 170.0).min(420.0), 28.0));
+            float_bar(ui, b, false, |ui| {
+                if ui.add(egui::Label::new(RichText::new(&l.msg).size(11.0).color(if l.level == Level::Error { RED } else { YELLOW })).truncate().sense(Sense::click())).clicked() {
+                    (self.panels[2], self.bottom) = (true, Bottom::Console);
+                }
+            });
+        }
     }
 
     fn pick(&mut self, objs: &[Object], ws: &[(Mat4, bool)], lens: Lens, p: Pos2) {
@@ -1509,7 +1576,7 @@ impl Editor {
             None => ui.label(RichText::new("No errors").color(Color32::from_rgb(130, 200, 120))),
         });
         let bad = err.map(|e| e.0);
-        egui::Frame::new().fill(Color32::from_rgb(30, 30, 30)).show(ui, |ui| {
+        egui::Frame::new().fill(FIELD).show(ui, |ui| {
             egui::ScrollArea::both().auto_shrink(false).id_salt("code_scroll").show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     let n = code_lines(&self.p.scripts[self.script].code);
@@ -1549,9 +1616,9 @@ impl Editor {
         egui::Panel::left("folders").exact_size(112.0).resizable(false).frame(egui::Frame::new().fill(BG).inner_margin(4)).show(ui, |ui| {
             ui.menu_button("+ Create", |ui| self.create_asset_menu(ui));
             for (f, n) in [(Folder::Scenes, "Scenes"), (Folder::Scripts, "Scripts"), (Folder::Materials, "Materials"), (Folder::Prefabs, "Prefabs")] {
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::click());
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click());
                 if self.folder == f {
-                    ui.painter().rect_filled(r, 2.0, SEL);
+                    ui.painter().rect_filled(r, 6.0, SEL);
                 }
                 icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(11.0, 0.0), Vec2::splat(13.0)), Icon::Folder, TXT);
                 ui.painter().text(r.left_center() + vec2(23.0, 0.0), Align2::LEFT_CENTER, n, FontId::proportional(12.0), TXT);
@@ -1566,17 +1633,19 @@ impl Editor {
             Folder::Materials => self.p.materials.iter().enumerate().map(|(i, m)| (m.name.clone(), Asset::Material(i), Icon::Material, color(m.color))).collect(),
             Folder::Prefabs => self.p.prefabs.iter().enumerate().map(|(i, p)| (p.name.clone(), Asset::Prefab(i), Icon::Prefab, Color32::from_rgb(120, 180, 240))).collect(),
         };
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(51, 51, 51)).inner_margin(6)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(DARK).inner_margin(6)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (n, a, i, c) in items {
-                        let (r, resp) = ui.allocate_exact_size(vec2(68.0, 64.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(vec2(80.0, 78.0), Sense::click());
                         let on = self.asset.as_ref() == Some(&a);
                         if on || resp.hovered() {
-                            ui.painter().rect_filled(r, 3.0, if on { SEL } else { HEAD });
+                            ui.painter().rect_filled(r, 8.0, if on { SEL } else { HEAD });
+                        } else {
+                            ui.painter().rect_filled(r, 8.0, BG);
                         }
-                        icon(ui.painter(), Rect::from_center_size(r.center_top() + vec2(0.0, 24.0), Vec2::splat(36.0)), i, c);
-                        clipped_text(ui, Rect::from_min_max(pos2(r.left() + 2.0, r.bottom() - 17.0), r.max), &n, 11.0, TXT, true);
+                        icon(ui.painter(), Rect::from_center_size(r.center_top() + vec2(0.0, 32.0), Vec2::splat(34.0)), i, c);
+                        clipped_text(ui, Rect::from_min_max(pos2(r.left() + 4.0, r.bottom() - 21.0), r.max - vec2(4.0, 4.0)), &n, 11.0, TXT, true);
                         if resp.clicked() {
                             self.asset = Some(a.clone());
                             self.sel = None;
@@ -1622,7 +1691,7 @@ impl Editor {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (i, l) in logs.iter().filter(|l| self.show[l.level as usize]).enumerate() {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-                ui.painter().rect_filled(r, 0.0, if resp.hovered() { SEL } else if i % 2 == 0 { BG } else { Color32::from_rgb(51, 51, 51) });
+                ui.painter().rect_filled(r, 0.0, if resp.hovered() { SEL } else if i % 2 == 0 { BG } else { DARK });
                 icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(14.0, 0.0), Vec2::splat(15.0)), [Icon::Info, Icon::Warn, Icon::Error][l.level as usize], TXT);
                 let place = if l.line > 0 { format!("  (line {})", l.line) } else { String::new() };
                 clipped_text(ui, Rect::from_min_max(pos2(r.left() + 28.0, r.top()), pos2(r.right() - 40.0, r.bottom())), &format!("{}{place}", l.msg), 12.0, TXT, false);
@@ -1765,7 +1834,7 @@ impl Editor {
         egui::Frame::new().inner_margin(6).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                icon(ui.painter(), r.shrink(1.0), object_icon(&o), Color32::from_rgb(130, 180, 230));
+                icon(ui.painter(), r.shrink(1.0), object_icon(&o), tint(object_icon(&o)));
                 ui.checkbox(&mut o.active, "");
                 ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(ui.available_width() - 4.0));
             });
@@ -1938,7 +2007,7 @@ impl Editor {
         }
         ui.add_space(8.0);
         ui.vertical_centered(|ui| {
-            if ui.add(egui::Button::new("Add Component").min_size(vec2(180.0, 26.0))).clicked() {
+            if ui.add(egui::Button::new(RichText::new("Add Component").color(Color32::WHITE)).fill(ACCENT).corner_radius(8.0).min_size(vec2(190.0, 32.0))).clicked() {
                 self.comp_search.clear();
                 self.win = Some(Win::AddComp);
             }
@@ -2055,7 +2124,7 @@ impl Editor {
             Win::Build => "Build Settings",
             Win::Api => "Scripting Reference",
             Win::Prefs => "Preferences",
-            Win::About => "About Runity",
+            Win::About => "About Snake Engine",
             Win::AddComp => "Add Component",
         };
         let size = ctx.content_rect().size();
@@ -2107,7 +2176,7 @@ impl Editor {
                         self.sel = None;
                     }
                     ui.separator();
-                    ui.label("Share this project as text. Paste it into Runity on another device to open it there.");
+                    ui.label("Share this project as text. Paste it into Snake Engine on another device to open it there.");
                     if ui.button("Copy Project Code").clicked() {
                         ctx.copy_text(serde_json::to_string(&self.p).unwrap_or_default());
                         self.import_msg = "Copied.".into();
@@ -2123,7 +2192,7 @@ impl Editor {
                                 self.import.clear();
                                 self.import_msg = "Imported. Undo brings the old project back.".into();
                             }
-                            _ => self.import_msg = "That is not a Runity project.".into(),
+                            _ => self.import_msg = "That is not a Snake Engine project.".into(),
                         }
                     }
                     ui.label(&self.import_msg);
@@ -2161,9 +2230,9 @@ impl Editor {
                 Win::About => {
                     ui.vertical_centered(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::hover());
-                        ui.painter().rect_filled(r, 14.0, Color32::from_rgb(236, 238, 244));
+                        ui.painter().rect_filled(r, 14.0, HEAD);
                         egui::Image::new(&self.logo).paint_at(ui, r.shrink(8.0));
-                        ui.heading("Runity");
+                        ui.heading("Snake Engine");
                         ui.label(concat!("Version ", env!("CARGO_PKG_VERSION")));
                         ui.label("A mobile 3D game engine written in Rust.");
                     });
@@ -2181,9 +2250,9 @@ impl Editor {
                             ui.label(RichText::new(cat).color(DIM));
                             last = cat;
                         }
-                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-                        ui.painter().rect_filled(r, 2.0, if resp.hovered() { SEL } else { DARK });
-                        icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(14.0, 0.0), Vec2::splat(14.0)), comp_icon(&c), TXT);
+                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                        ui.painter().rect_filled(r, 6.0, if resp.hovered() { SEL } else { DARK });
+                        icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(14.0, 0.0), Vec2::splat(15.0)), comp_icon(&c), tint(comp_icon(&c)));
                         ui.painter().text(r.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, &n, FontId::proportional(12.0), TXT);
                         if resp.clicked() && let Some(mut o) = self.sel.and_then(|s| self.get(s)) {
                             o.comps.push(c);
@@ -2316,23 +2385,23 @@ fn object_icon(o: &Object) -> Icon {
 }
 
 fn tab_strip<T: PartialEq + Copy>(ui: &mut Ui, tabs: &[(T, &str, Icon)], cur: &mut T) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-    ui.painter().rect_filled(r, 0.0, DARK);
-    let mut x = r.left();
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 29.0), Sense::hover());
+    let mut x = r.left() + 4.0;
     for (t, n, i) in tabs {
-        let w = 34.0 + n.len() as f32 * 6.6;
+        let w = 40.0 + n.len() as f32 * 7.0;
         let tr = Rect::from_min_size(pos2(x, r.top()), vec2(w, r.height()));
         x += w;
         let resp = ui.interact(tr, ui.scope_id().with(n), Sense::click());
         if resp.clicked() {
             *cur = *t;
         }
-        if *cur == *t {
-            ui.painter().rect_filled(tr, 0.0, BG);
-            ui.painter().line_segment([tr.left_top() + vec2(0.0, 1.0), tr.right_top() + vec2(0.0, 1.0)], Stroke::new(2.0, BLUE));
+        let on = *cur == *t;
+        if on && tabs.len() > 1 {
+            ui.painter().rect_filled(Rect::from_min_max(pos2(tr.left() + 10.0, tr.bottom() - 3.0), pos2(tr.right() - 8.0, tr.bottom() - 1.0)), 1.0, ACCENT);
         }
-        icon(ui.painter(), Rect::from_center_size(tr.left_center() + vec2(13.0, 0.0), Vec2::splat(12.0)), *i, TXT);
-        ui.painter().text(tr.left_center() + vec2(23.0, 0.0), Align2::LEFT_CENTER, n, FontId::proportional(12.0), TXT);
+        let c = if on { Color32::WHITE } else { DIM };
+        icon(ui.painter(), Rect::from_center_size(tr.left_center() + vec2(16.0, 0.0), Vec2::splat(13.0)), *i, if on { ACCENT } else { DIM });
+        ui.painter().text(tr.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, n, FontId::proportional(12.5), c);
     }
 }
 
@@ -2341,16 +2410,15 @@ fn section(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug + Copy, title
     let id = egui::Id::unique(("section", id));
     let mut open = ui.data_mut(|d| *d.get_persisted_mut_or(id, true));
     let mut act = None;
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 23.0), Sense::click());
-    ui.painter().rect_filled(r, 0.0, HEAD);
-    ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, LINE));
-    let c = r.left_center() + vec2(10.0, 0.0);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    ui.painter().rect_filled(r.shrink2(vec2(5.0, 1.0)), 7.0, HEAD);
+    let c = r.left_center() + vec2(15.0, 0.0);
     let v = if open { vec![c + vec2(-4.0, -2.5), c + vec2(4.0, -2.5), c + vec2(0.0, 3.0)] } else { vec![c + vec2(-2.5, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.5, 4.0)] };
     ui.painter().add(egui::Shape::convex_polygon(v, TXT, Stroke::NONE));
-    icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(26.0, 0.0), Vec2::splat(14.0)), i, TXT);
-    clipped_text(ui, Rect::from_min_max(pos2(r.left() + 38.0, r.top()), pos2(r.right() - 30.0, r.bottom())), title, 12.5, Color32::WHITE, false);
+    icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(32.0, 0.0), Vec2::splat(15.0)), i, tint(i));
+    clipped_text(ui, Rect::from_min_max(pos2(r.left() + 46.0, r.top()), pos2(r.right() - 38.0, r.bottom())), title, 12.5, Color32::WHITE, false);
     if menu {
-        let m = Rect::from_min_max(pos2(r.right() - 30.0, r.top() + 1.0), r.max);
+        let m = Rect::from_min_max(pos2(r.right() - 36.0, r.top() + 4.0), r.max);
         ui.scope_builder(egui::UiBuilder::new().max_rect(m).id_salt((id, "menu")), |ui| {
             ui.menu_button("...", |ui| {
                 for (k, n) in ["Remove Component", "Move Up", "Move Down"].iter().enumerate() {
@@ -2374,7 +2442,7 @@ fn section(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug + Copy, title
 }
 fn row<R>(ui: &mut Ui, label: &str, f: impl FnOnce(&mut Ui) -> R) {
     ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(78.0, 20.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(82.0, 24.0), Sense::hover());
         clipped_text(ui, r, label, 12.0, TXT, false);
         f(ui);
     });
@@ -2390,7 +2458,7 @@ fn field(ui: &mut Ui, w: f32, d: egui::DragValue<'_>) {
         let v = &mut ui.visuals_mut().widgets;
         v.inactive.weak_bg_fill = FIELD;
         v.inactive.bg_fill = FIELD;
-        ui.add_sized([w, 20.0], d);
+        ui.add_sized([w, 24.0], d);
     });
 }
 fn slide(ui: &mut Ui, l: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>) {

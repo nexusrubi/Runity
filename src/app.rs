@@ -35,6 +35,15 @@ pub fn paint_3d(ui: &egui::Ui, rect: Rect, io: &Io, frame: Frame) {
     });
 }
 
+/// Shows a project's first scene from above.
+fn view(ui: &egui::Ui, r: Rect, io: &Io, p: &crate::scene::Project, yaw: f32, dist: f32) {
+    let Some(s) = p.scenes.first() else { return };
+    let q = crate::scene::euler(glam::Vec3::new(-24.0, yaw, 0.0));
+    let m = Mat4::from_rotation_translation(q, q * glam::Vec3::Z * dist - glam::Vec3::Y * 0.5);
+    let proj = glam::camera::rh::proj::opengl::perspective(0.8, r.width() / r.height().max(1.0), 0.1, 300.0);
+    paint_3d(ui, r, io, Frame::build(&s.objects, &p.materials, &s.env, m.inverse(), proj, glam::Vec3::ZERO, None));
+}
+
 /// An on-screen keyboard made for code. It works the same on every phone, and in a rotated page.
 pub struct Keyboard {
     pub enabled: bool,
@@ -134,8 +143,8 @@ impl Keyboard {
                     let kr = Rect::from_min_size(pos2(x, r.top() + j as f32 * h), vec2(w(k) * unit, h)).shrink(1.5);
                     x += w(k) * unit;
                     let held = self.held.as_ref().is_some_and(|(q, _)| q == k);
-                    let fill = if held || (k == "Shift" && self.shift) { BLUE } else if k.len() > 1 { HEAD } else { BTN };
-                    ui.painter().rect_filled(kr, 4.0, fill);
+                    let fill = if held || (k == "Shift" && self.shift) { ACCENT } else if k.len() > 1 { HEAD } else { BTN };
+                    ui.painter().rect_filled(kr, 7.0, fill);
                     let t = if self.shift && k.len() == 1 { k.to_uppercase() } else { k.to_string() };
                     ui.painter().text(kr.center(), Align2::CENTER_CENTER, t, FontId::proportional(if k.len() > 1 { 12.0 } else { 15.0 }), Color32::WHITE);
                     self.keys.push((kr, k.into()));
@@ -154,7 +163,10 @@ enum Page {
     New,
     Learn,
 }
+const KINDS: [Icon; 5] = [Icon::Cube, Icon::Terrain, Icon::Camera, Icon::Material, Icon::Body];
+
 struct Hub {
+    thumbs: std::collections::HashMap<u32, Option<crate::scene::Project>>,
     page: Page,
     list: Vec<storage::Entry>,
     pick: usize,
@@ -191,7 +203,7 @@ impl App {
         let gl = cc.gl.as_ref().map(|gl| Arc::new(Mutex::new(Renderer::new(gl))));
         let mut io = Io { gl, zoom_pref: 1.0, touch: cfg!(target_os = "android"), ..Default::default() };
         io.keyboard.enabled = io.touch;
-        let hub = Hub { page: Page::Projects, list: storage::list(), pick: 1, name: "My Game".into(), search: String::new(), rename: None, delete: None, preview: None, error: String::new() };
+        let hub = Hub { thumbs: Default::default(), page: Page::Projects, list: storage::list(), pick: 1, name: "My Game".into(), search: String::new(), rename: None, delete: None, preview: None, error: String::new() };
         Self { io, hub, editor: None, logo, settle: 4 }
     }
 
@@ -205,116 +217,146 @@ impl App {
     fn hub(&mut self, ui: &mut egui::Ui) {
         let h = &mut self.hub;
         let mut open = None;
-        egui::Panel::left("hub_nav").exact_size(170.0).resizable(false).frame(egui::Frame::new().fill(DARK).inner_margin(12)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
-                ui.painter().rect_filled(r, 7.0, Color32::from_rgb(236, 238, 244));
-                egui::Image::new(&self.logo).paint_at(ui, r.shrink(3.0));
-                ui.label(RichText::new("Runity Hub").size(16.0).color(Color32::WHITE));
-            });
-            ui.add_space(14.0);
-            for (p, t, i) in [(Page::Projects, "Projects", Icon::Folder), (Page::New, "New project", Icon::Cube), (Page::Learn, "Learn", Icon::Script)] {
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-                if h.page == p || resp.hovered() {
-                    ui.painter().rect_filled(r, 4.0, if h.page == p { SEL } else { HEAD });
+        ui.painter().rect_filled(ui.max_rect(), 0.0, LINE);
+        let narrow = ui.available_width() < 760.0;
+        egui::Panel::left("hub_nav").exact_size(if narrow { 62.0 } else { 196.0 }).resizable(false).show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 14))).show(ui, |ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+            egui::Image::new(&self.logo).paint_at(ui, Rect::from_min_size(r.min, Vec2::splat(40.0)));
+            if !narrow {
+                ui.painter().text(r.min + vec2(50.0, 3.0), Align2::LEFT_TOP, "SNAKE", FontId::proportional(17.0), Color32::WHITE);
+                ui.painter().text(r.min + vec2(50.0, 21.0), Align2::LEFT_TOP, "ENGINE", FontId::proportional(13.0), ACCENT);
+            }
+            ui.add_space(12.0);
+            for (p, t, i) in [(Page::Projects, "Projects", Icon::Folder), (Page::New, "New project", Icon::Plus), (Page::Learn, "Learn", Icon::Book)] {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                let on = h.page == p;
+                if on || resp.hovered() {
+                    ui.painter().rect_filled(r, 9.0, if on { SEL } else { BG });
                 }
-                icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(16.0, 0.0), Vec2::splat(15.0)), i, TXT);
-                ui.painter().text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, t, FontId::proportional(13.0), Color32::WHITE);
+                icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(19.0, 0.0), Vec2::splat(16.0)), i, if on { Color32::WHITE } else { DIM });
+                if !narrow {
+                    ui.painter().text(r.left_center() + vec2(38.0, 0.0), Align2::LEFT_CENTER, t, FontId::proportional(13.5), if on { Color32::WHITE } else { TXT });
+                }
                 if resp.clicked() {
                     h.page = p;
                 }
             }
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| ui.label(RichText::new(concat!("Runity ", env!("CARGO_PKG_VERSION"))).color(DIM)));
+            if !narrow {
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| ui.label(RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).size(11.0).color(DIM)));
+            }
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(16)).show(ui, |ui| match h.page {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).corner_radius(14).outer_margin(egui::Margin { left: 0, right: 8, top: 8, bottom: 8 }).inner_margin(18)).show(ui, |ui| match h.page {
             Page::Projects => {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Projects").size(22.0).color(Color32::WHITE));
+                    ui.label(RichText::new("Projects").size(24.0).color(Color32::WHITE));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("New project").size(14.0).color(Color32::WHITE)).fill(BLUE).min_size(vec2(110.0, 32.0))).clicked() {
+                        if primary(ui, "New project", vec2(124.0, 36.0)).clicked() {
                             h.page = Page::New;
                         }
-                        ui.add(egui::TextEdit::singleline(&mut h.search).hint_text("Search").desired_width(150.0).margin(vec2(8.0, 7.0)));
+                        if !h.list.is_empty() {
+                            ui.add(egui::TextEdit::singleline(&mut h.search).hint_text("Search projects").desired_width(170.0).margin(vec2(10.0, 9.0)));
+                        }
                     });
                 });
                 if !h.error.is_empty() {
                     ui.colored_label(RED, &h.error);
                 }
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 if h.list.is_empty() {
-                    ui.add_space(50.0);
+                    let r = ui.available_rect_before_wrap();
+                    let k = (r.height() * 0.5).min(190.0);
+                    egui::Image::new(&self.logo).paint_at(ui, Rect::from_center_size(pos2(r.center().x, r.top() + k * 0.55), Vec2::splat(k)));
+                    ui.add_space(k * 1.12);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("No projects yet").size(18.0));
-                        ui.label(RichText::new("Start from a template: Bean World is a good first one.").color(DIM));
-                        ui.add_space(10.0);
-                        if ui.add(egui::Button::new(RichText::new("Create your first project").size(14.0)).fill(BLUE).min_size(vec2(200.0, 36.0))).clicked() {
+                        ui.label(RichText::new("Build your first game").size(21.0).color(Color32::WHITE));
+                        ui.label(RichText::new("Pick a template and press Play. Bean World is a good one to start with.").size(13.0).color(DIM));
+                        ui.add_space(6.0);
+                        if primary(ui, "Choose a template", vec2(200.0, 38.0)).clicked() {
                             h.page = Page::New;
                         }
                     });
                 }
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     let q = h.search.to_lowercase();
-                    for e in h.list.clone().iter().filter(|e| e.name.to_lowercase().contains(&q)) {
-                        egui::Frame::new().fill(DARK).corner_radius(5).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.set_width(ui.available_width());
-                                let (r, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
-                                icon(ui.painter(), r, Icon::Cube, Color32::from_rgb(130, 180, 230));
-                                ui.vertical(|ui| {
-                                    if let Some((_, n)) = h.rename.as_mut().filter(|r| r.0 == e.id) {
-                                        ui.text_edit_singleline(n);
-                                    } else {
-                                        ui.label(RichText::new(&e.name).size(15.0).color(Color32::WHITE));
+                    let list: Vec<_> = h.list.iter().filter(|e| e.name.to_lowercase().contains(&q)).cloned().collect();
+                    let cols = ((ui.available_width() + 12.0) / 250.0).floor().max(1.0);
+                    let w = (ui.available_width() - 12.0 * (cols - 1.0)) / cols;
+                    ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
+                    for line in list.chunks(cols as usize) {
+                        ui.horizontal(|ui| {
+                            for e in line {
+                                let (r, resp) = ui.allocate_exact_size(vec2(w, 196.0), Sense::click());
+                                ui.painter().rect(r, 12.0, DARK, egui::Stroke::new(1.0, if resp.hovered() { ACCENT } else { HEAD }), egui::StrokeKind::Inside);
+                                let pic = Rect::from_min_max(r.min + vec2(6.0, 6.0), pos2(r.right() - 6.0, r.bottom() - 68.0));
+                                if ui.is_rect_visible(r) {
+                                    let p = h.thumbs.entry(e.id).or_insert_with(|| storage::load(e.id));
+                                    if let Some(p) = p {
+                                        view(ui, pic, &self.io, p, 25.0, 22.0);
+                                        round_mask(ui.painter(), pic, 8.0, DARK);
                                     }
-                                    ui.label(RichText::new(&e.template).color(DIM));
-                                });
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let b = |ui: &mut egui::Ui, t: &str, c: Color32| ui.add(egui::Button::new(t).fill(c).min_size(vec2(56.0, 28.0))).clicked();
-                                    if h.delete == Some(e.id) {
-                                        if b(ui, "Cancel", BTN) {
-                                            h.delete = None;
-                                        }
-                                        if b(ui, "Delete forever", Color32::from_rgb(160, 50, 45)) {
-                                            storage::delete(e.id);
-                                            h.list.retain(|x| x.id != e.id);
-                                            storage::save_list(&h.list);
-                                        }
-                                    } else if h.rename.as_ref().is_some_and(|r| r.0 == e.id) {
-                                        if b(ui, "Save name", BLUE) {
-                                            let n = h.rename.take().map(|r| r.1).unwrap_or_default();
-                                            if let Some(mut p) = storage::load(e.id) {
-                                                p.name = n.clone();
-                                                storage::save(e.id, &p);
-                                            }
-                                            h.list.iter_mut().filter(|x| x.id == e.id).for_each(|x| x.name = n.clone());
-                                            storage::save_list(&h.list);
-                                        }
+                                }
+                                if resp.clicked() {
+                                    open = Some(e.id);
+                                }
+                                let foot = Rect::from_min_max(pos2(r.left() + 12.0, r.bottom() - 60.0), r.max - vec2(8.0, 6.0));
+                                ui.scope_builder(egui::UiBuilder::new().max_rect(foot).id_salt(e.id), |ui| {
+                                    ui.spacing_mut().item_spacing = vec2(5.0, 3.0);
+                                    if let Some((_, n)) = h.rename.as_mut().filter(|r| r.0 == e.id) {
+                                        ui.add(egui::TextEdit::singleline(n).desired_width(foot.width() - 12.0));
                                     } else {
-                                        if b(ui, "Open", BLUE) {
-                                            open = Some(e.id);
-                                        }
-                                        if b(ui, "Delete", BTN) {
-                                            h.delete = Some(e.id);
-                                        }
-                                        if b(ui, "Copy", BTN) && let Some(p) = storage::load(e.id) {
-                                            let id = h.list.iter().map(|e| e.id).max().unwrap_or(0) + 1;
-                                            if storage::save(id, &p) {
-                                                h.list.insert(0, storage::Entry { id, name: format!("{} copy", e.name), template: e.template.clone() });
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::Label::new(RichText::new(&e.name).size(14.0).color(Color32::WHITE)).truncate());
+                                            ui.label(RichText::new(&e.template).size(11.0).color(DIM));
+                                        });
+                                    }
+                                    ui.horizontal(|ui| {
+                                        let b = |ui: &mut egui::Ui, t: &str, c: Color32| ui.add(egui::Button::new(RichText::new(t).color(Color32::WHITE)).fill(c).min_size(vec2(44.0, 26.0))).clicked();
+                                        if h.delete == Some(e.id) {
+                                            if b(ui, "Delete forever", ACCENT) {
+                                                storage::delete(e.id);
+                                                h.list.retain(|x| x.id != e.id);
                                                 storage::save_list(&h.list);
                                             }
+                                            if b(ui, "Cancel", BTN) {
+                                                h.delete = None;
+                                            }
+                                        } else if h.rename.as_ref().is_some_and(|r| r.0 == e.id) {
+                                            if b(ui, "Save name", ACCENT) {
+                                                let n = h.rename.take().map(|r| r.1).unwrap_or_default();
+                                                if let Some(mut p) = storage::load(e.id) {
+                                                    p.name = n.clone();
+                                                    storage::save(e.id, &p);
+                                                }
+                                                h.list.iter_mut().filter(|x| x.id == e.id).for_each(|x| x.name = n.clone());
+                                                storage::save_list(&h.list);
+                                            }
+                                        } else {
+                                            if b(ui, "Open", ACCENT) {
+                                                open = Some(e.id);
+                                            }
+                                            if icon_button(ui, Icon::Script, false, 26.0, "Rename").clicked() {
+                                                h.rename = Some((e.id, e.name.clone()));
+                                            }
+                                            if icon_button(ui, Icon::Copy, false, 26.0, "Copy").clicked() && let Some(p) = storage::load(e.id) {
+                                                let id = h.list.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+                                                if storage::save(id, &p) {
+                                                    h.list.insert(0, storage::Entry { id, name: format!("{} copy", e.name), template: e.template.clone() });
+                                                    storage::save_list(&h.list);
+                                                }
+                                            }
+                                            if icon_button(ui, Icon::Trash, false, 26.0, "Delete").clicked() {
+                                                h.delete = Some(e.id);
+                                            }
                                         }
-                                        if b(ui, "Rename", BTN) {
-                                            h.rename = Some((e.id, e.name.clone()));
-                                        }
-                                    }
+                                    });
                                 });
-                            });
+                            }
                         });
                     }
                 });
             }
             Page::New => {
-                ui.label(RichText::new("New project").size(22.0).color(Color32::WHITE));
+                ui.label(RichText::new("New project").size(24.0).color(Color32::WHITE));
                 ui.add_space(6.0);
                 ui.horizontal_top(|ui| {
                     let ht = ui.available_height();
@@ -322,11 +364,12 @@ impl App {
                     ui.allocate_ui_with_layout(list, egui::Layout::top_down(egui::Align::Min), |ui| {
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             for (i, (n, d)) in templates::TEMPLATES.iter().enumerate() {
-                                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
-                                ui.painter().rect_filled(r, 5.0, if h.pick == i { SEL } else if resp.hovered() { HEAD } else { DARK });
-                                icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(24.0, 0.0), Vec2::splat(22.0)), [Icon::Cube, Icon::Terrain, Icon::Camera, Icon::Material, Icon::Body][i], TXT);
-                                ui.painter().text(r.left_top() + vec2(48.0, 9.0), Align2::LEFT_TOP, n, FontId::proportional(14.0), Color32::WHITE);
-                                clipped_text(ui, Rect::from_min_max(r.left_top() + vec2(48.0, 27.0), r.right_bottom() - vec2(8.0, 5.0)), d, 11.0, TXT, false);
+                                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
+                                let on = h.pick == i;
+                                ui.painter().rect(r, 10.0, if on { SEL } else if resp.hovered() { HEAD } else { DARK }, egui::Stroke::new(1.0, if on { ACCENT } else { HEAD }), egui::StrokeKind::Inside);
+                                icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(24.0, 0.0), Vec2::splat(23.0)), KINDS[i], if on { Color32::WHITE } else { tint(KINDS[i]) });
+                                ui.painter().text(r.left_top() + vec2(48.0, 11.0), Align2::LEFT_TOP, n, FontId::proportional(14.0), Color32::WHITE);
+                                clipped_text(ui, Rect::from_min_max(r.left_top() + vec2(48.0, 30.0), r.right_bottom() - vec2(8.0, 8.0)), d, 11.0, TXT, false);
                                 if resp.clicked() {
                                     h.pick = i;
                                 }
@@ -340,12 +383,8 @@ impl App {
                             h.preview = Some((h.pick, templates::create("", templates::TEMPLATES[h.pick].0)));
                         }
                         if let Some((_, p)) = &h.preview {
-                            let s = &p.scenes[0];
-                            let t = ui.input(|i| i.time) as f32 * 8.0;
-                            let q = crate::scene::euler(glam::Vec3::new(-24.0, 25.0 + t, 0.0));
-                            let m = Mat4::from_rotation_translation(q, q * glam::Vec3::Z * 24.0 - glam::Vec3::Y * 0.5);
-                            let proj = glam::camera::rh::proj::opengl::perspective(0.8, r.width() / r.height(), 0.1, 300.0);
-                            paint_3d(ui, r, &self.io, Frame::build(&s.objects, &p.materials, &s.env, m.inverse(), proj, glam::Vec3::ZERO, None));
+                            view(ui, r, &self.io, p, 25.0 + ui.input(|i| i.time) as f32 * 8.0, 24.0);
+                            round_mask(ui.painter(), r, 11.0, BG);
                             ui.ctx().request_repaint();
                         }
                         ui.add_space(6.0);
@@ -354,14 +393,14 @@ impl App {
                             ui.add(egui::TextEdit::singleline(&mut h.name).desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
                         });
                         ui.add_space(4.0);
-                        let go = egui::Button::new(RichText::new("Create project").size(14.0).color(Color32::WHITE)).fill(BLUE);
-                        if ui.add_sized([ui.available_width(), 34.0], go).clicked() && !h.name.trim().is_empty() {
+                        let w = ui.available_width();
+                        if primary(ui, "Create project", vec2(w, 38.0)).clicked() && !h.name.trim().is_empty() {
                             let t = templates::TEMPLATES[h.pick].0;
                             let p = templates::create(h.name.trim(), t);
                             let id = h.list.iter().map(|e| e.id).max().unwrap_or(0) + 1;
                             h.list.insert(0, storage::Entry { id, name: p.name.clone(), template: t.into() });
                             storage::save_list(&h.list);
-                            h.error = if storage::save(id, &p) { String::new() } else { "This device did not let Runity save. Your work will be lost when you close it.".into() };
+                            h.error = if storage::save(id, &p) { String::new() } else { "This device did not let Snake Engine save. Your work will be lost when you close it.".into() };
                             self.editor = Some(Editor::new(id, p, self.logo.clone()));
                             h.page = Page::Projects;
                         }
@@ -369,11 +408,11 @@ impl App {
                 });
             }
             Page::Learn => {
-                ui.label(RichText::new("Learn").size(22.0).color(Color32::WHITE));
+                ui.label(RichText::new("Learn").size(24.0).color(Color32::WHITE));
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     for (t, d) in [
                         ("Move around the Scene", "Drag with one finger to orbit. Use two fingers to pan and pinch to zoom. With a mouse: drag, middle drag and scroll."),
-                        ("Add things", "Tap + in the Hierarchy, or open the GameObject menu. A bean is a Capsule; ready-made beans are under GameObject > Prefabs."),
+                        ("Add things", "Tap the red + in the Scene. Beans are at the top, then shapes, lights, effects and UI."),
                         ("Change things", "Tap an object, then pick Move, Rotate or Scale and drag its handles. The Inspector shows every value. Drag a number sideways, or tap it to type."),
                         ("Give it behaviour", "Tap Add Component. A Rigidbody makes it fall, a Collider makes it solid, and a Script lets you code it."),
                         ("Write code", "Scripts use Rhai, a small language with Rust-like syntax. start() runs once and update(dt) runs every frame. Help > Scripting Reference lists every call."),
@@ -431,7 +470,7 @@ impl eframe::App for App {
 
     fn output_hook(&mut self, _ctx: &egui::Context, out: &mut egui::FullOutput) {
         if self.io.keyboard.enabled {
-            // Runity shows its own keyboard, so keep the system one closed.
+            // The app shows its own keyboard, so keep the system one closed.
             out.platform_output.ime = None;
         }
     }
@@ -439,7 +478,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let h = ctx.content_rect().height() * ctx.zoom_factor();
-        let z = if h < 560.0 { (h / 500.0).max(0.55) } else { 1.0 } * self.io.zoom_pref;
+        let z = if h < 560.0 { (h / 450.0).max(0.55) } else { 1.0 } * self.io.zoom_pref;
         if (ctx.zoom_factor() - z).abs() > 0.01 {
             ctx.set_zoom_factor(z);
             self.settle = 4;
@@ -462,6 +501,7 @@ impl eframe::App for App {
                 if e.ui(ui, &mut self.io) {
                     self.editor = None;
                     self.hub.list = storage::list();
+                    self.hub.thumbs.clear();
                 }
             }
             None => self.hub(ui),

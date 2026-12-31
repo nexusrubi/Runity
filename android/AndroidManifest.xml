@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.runity.editor" android:versionCode="1" android:versionName="0.1.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.snakeengine.editor" android:versionCode="1" android:versionName="0.1.0">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
-    <application android:label="Runity" android:icon="@mipmap/icon" android:hasCode="false" android:appCategory="productivity" android:allowBackup="true">
+    <application android:label="Snake Engine" android:icon="@mipmap/icon" android:hasCode="false" android:appCategory="productivity" android:allowBackup="true">
         <activity android:name="android.app.NativeActivity" android:exported="true" android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|uiMode|density|smallestScreenSize"
             android:launchMode="singleTask" android:theme="@style/Main">
-            <meta-data android:name="android.app.lib_name" android:value="runity" />
+            <meta-data android:name="android.app.lib_name" android:value="snake_engine" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

@@ -1,6 +1,6 @@
-<p align="center"><img src="assets/logo.png" width="160" alt="Runity logo"></p>
+<p align="center"><img src="assets/logo.png" width="160" alt="Snake Engine logo"></p>
 
-# Runity
+# Snake Engine
 
 A touch-first 3D game engine and editor for phones, written in Rust. It runs as an Android app, in a browser (including iPhone and iPad), and on the desktop.
 
@@ -31,7 +31,7 @@ fn update(dt) {
 | --- | --- | --- |
 | Desktop | `cargo run --release` | a window |
 | Browser | `web/build.sh` | `dist/`, serve it over HTTP |
-| Android | `ANDROID_HOME=... android/build.sh` | `dist/runity.apk` (arm64, Android 9+) |
+| Android | `ANDROID_HOME=... android/build.sh` | `dist/snake-engine.apk` (arm64, Android 9+) |
 | Tests | `cargo test` | |
 
 Each script lists what it needs at the top.
