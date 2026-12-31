@@ -493,7 +493,7 @@ impl App {
 
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let h = ctx.content_rect().height() * ctx.zoom_factor();
+        let h = ctx.viewport_rect().height() * ctx.zoom_factor();
         let z = if h < 560.0 { (h / 450.0).max(0.55) } else { 1.0 } * self.io.zoom_pref;
         if (ctx.zoom_factor() - z).abs() > 0.01 {
             ctx.set_zoom_factor(z);
@@ -504,6 +504,12 @@ impl App {
             self.settle -= 1;
             ctx.request_repaint();
         }
+        #[cfg(target_os = "ios")]
+        let ui = &mut {
+            // Stay clear of the notch.
+            let r = ctx.content_rect();
+            ui.new_child(egui::UiBuilder::new().max_rect(r))
+        };
         #[cfg(target_os = "android")]
         let ui = &mut {
             // Stay clear of the camera cutout.

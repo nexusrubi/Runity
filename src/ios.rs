@@ -135,6 +135,8 @@ struct Live {
     ctx: egui::Context,
     state: egui_winit::State,
     painter: Painter,
+    /// Shows beside the app, next to the notch.
+    back: [f32; 4],
     app: App,
     #[cfg(feature = "taps")]
     taps: taps::Taps,
@@ -173,10 +175,22 @@ impl Live {
             ctx,
             state,
             painter,
+            back: egui::Rgba::from(crate::style::LINE).to_array().map(|c| c.powf(1.0 / 2.2)),
             app,
             #[cfg(feature = "taps")]
             taps: Default::default(),
         })
+    }
+
+    /// The space the notch takes from each side. The home bar at the bottom is hidden, so the full height is used.
+    fn notch(&self) -> egui::SafeAreaInsets {
+        let (outer, inner) = (self.window.outer_size().width as f32, self.window.inner_size().width as f32);
+        let at = |p: Result<winit::dpi::PhysicalPosition<i32>, _>| p.map_or(0.0, |p: winit::dpi::PhysicalPosition<i32>| p.x as f32);
+        let left = at(self.window.inner_position()) - at(self.window.outer_position());
+        let px = egui_winit::pixels_per_point(&self.ctx, &self.window);
+        let mut m = egui::epaint::MarginF32::ZERO;
+        (m.left, m.right) = (left.max(0.0) / px, (outer - inner - left).max(0.0) / px);
+        egui::SafeAreaInsets(m)
     }
 
     fn draw(&mut self) {
@@ -184,6 +198,7 @@ impl Live {
             return log::error!("{e}");
         }
         let mut raw = self.state.take_egui_input(&self.window);
+        raw.safe_area_insets = Some(self.notch());
         #[cfg(feature = "taps")]
         self.taps.press(&self.ctx, &mut raw);
         self.app.before(&self.ctx, &mut raw);
@@ -192,7 +207,7 @@ impl Live {
         self.app.after(&mut out);
         self.state.handle_platform_output(&self.window, out.platform_output);
         let shapes = self.ctx.tessellate(out.shapes, out.pixels_per_point);
-        self.painter.clear(self.surface.size, [0.0, 0.0, 0.0, 1.0]);
+        self.painter.clear(self.surface.size, self.back);
         self.painter.paint_and_update_textures(self.surface.size, out.pixels_per_point, &shapes, &mut out.textures_delta);
         self.surface.show(&self.gl);
     }
