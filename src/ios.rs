@@ -5,8 +5,8 @@ use egui_glow::{
     egui_winit::{self, winit},
     glow::{self, HasContext},
 };
-use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
-use objc2_foundation::{NSRect, NSString};
+use objc2::{MainThreadOnly, class, define_class, msg_send, rc::Retained, runtime::AnyObject};
+use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSRect, NSString, NSURL};
 use std::{
     ffi::{CString, c_char, c_void},
     path::PathBuf,
@@ -25,6 +25,7 @@ use winit::{
 #[link(name = "OpenGLES", kind = "framework")]
 #[link(name = "QuartzCore", kind = "framework")]
 #[link(name = "UIKit", kind = "framework")]
+#[link(name = "UniformTypeIdentifiers", kind = "framework")]
 unsafe extern "C" {
     fn dlsym(lib: *mut c_void, name: *const c_char) -> *const c_void;
 }
@@ -50,6 +51,62 @@ pub fn copy(text: &str) {
         let board: Retained<AnyObject> = msg_send![class!(UIPasteboard), generalPasteboard];
         let _: () = msg_send![&board, setString: &*NSString::from_str(text)];
     }
+}
+
+define_class!(
+    /// Told by the system what was picked in the file picker.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SnakePicked"]
+    struct Picked;
+
+    impl Picked {
+        #[unsafe(method(documentPicker:didPickDocumentsAtURLs:))]
+        fn picked(&self, _: &AnyObject, urls: &NSArray<NSURL>) {
+            keep(urls.iter().filter_map(|u| u.path()).map(|p| PathBuf::from(p.to_string())).collect());
+        }
+        #[unsafe(method(documentPickerWasCancelled:))]
+        fn cancelled(&self, _: &AnyObject) {
+            keep(vec![]);
+        }
+    }
+);
+
+/// Moves the picker's copies to the inbox folder. An empty folder means nothing was picked.
+fn keep(files: Vec<PathBuf>) {
+    let inbox = storage::dir().join("inbox");
+    let tmp = inbox.join(".new");
+    let _ = std::fs::create_dir_all(&tmp);
+    for f in files {
+        if let Some(n) = f.file_name() {
+            let to = tmp.join(n);
+            if std::fs::rename(&f, &to).is_err() && let Err(e) = std::fs::copy(&f, &to) {
+                log::warn!("{e}");
+            }
+        }
+    }
+    let _ = std::fs::rename(tmp, inbox.join("new"));
+}
+
+/// Opens the Files app's picker over the app.
+pub fn pick() -> Result<(), String> {
+    thread_local!(static PICKED: std::cell::RefCell<Option<Retained<Picked>>> = const { std::cell::RefCell::new(None) });
+    let no = || "The file picker did not open.".to_string();
+    let mt = MainThreadMarker::new().ok_or_else(no)?;
+    unsafe {
+        let told = PICKED.with_borrow_mut(|p| p.get_or_insert_with(|| msg_send![Picked::alloc(mt), init]).clone());
+        let any: Option<Retained<AnyObject>> = msg_send![class!(UTType), typeWithIdentifier: &*NSString::from_str("public.item")];
+        let types = NSArray::from_retained_slice(&[any.ok_or_else(no)?]);
+        let picker: Retained<AnyObject> = msg_send![msg_send![class!(UIDocumentPickerViewController), alloc], initForOpeningContentTypes: &*types, asCopy: true];
+        // The picker does not keep its delegate alive, so this module does.
+        let _: () = msg_send![&picker, setDelegate: &*told];
+        let _: () = msg_send![&picker, setAllowsMultipleSelection: true];
+        let app: Retained<AnyObject> = msg_send![class!(UIApplication), sharedApplication];
+        let windows: Retained<NSArray<AnyObject>> = msg_send![&app, windows];
+        let root: Option<Retained<AnyObject>> = windows.iter().find_map(|w| msg_send![&w, rootViewController]);
+        let _: () = msg_send![&root.ok_or_else(no)?, presentViewController: &*picker, animated: true, completion: std::ptr::null::<AnyObject>()];
+    }
+    Ok(())
 }
 
 /// The OpenGL surface: a layer on top of the window's view, and the framebuffer that shows on it.

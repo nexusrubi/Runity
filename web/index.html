@@ -12,13 +12,19 @@ canvas{position:fixed;top:0;left:0;width:100vw;height:100vh;height:100dvh;outlin
 #load i{width:220px;height:5px;border-radius:3px;background:#222;overflow:hidden}#load b{display:block;height:100%;width:0;background:#e5202a}
 [data-rotated] #load{transform:rotate(90deg)}
 </style></head><body>
-<canvas id="c"></canvas><div id="load"><strong style="font-size:26px;color:#fff">Snake Engine</strong><i><b id="bar"></b></i><span id="msg">Loading the engine</span></div>
+<canvas id="c"></canvas><input id="pick" type="file" multiple hidden><div id="load"><strong style="font-size:26px;color:#fff">Snake Engine</strong><i><b id="bar"></b></i><span id="msg">Loading the engine</span></div>
 <script type="module">
-import init, { start } from './snake.js';
+import init, { start, give_file } from './snake.js';
 const $ = id => document.getElementById(id);
 const turn = () => document.documentElement.toggleAttribute('data-rotated', matchMedia('(pointer: coarse)').matches && innerHeight > innerWidth);
 turn();
 addEventListener('resize', turn);
+window.snake_pick = () => $('pick').click();
+$('pick').onchange = async e => {
+  for (const f of e.target.files) give_file(f.name, new Uint8Array(await f.arrayBuffer()));
+  give_file('', new Uint8Array());
+  e.target.value = '';
+};
 addEventListener('contextmenu', e => e.preventDefault());
 try {
   const res = await fetch('./snake_bg.wasm');

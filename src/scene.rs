@@ -63,6 +63,8 @@ pub enum Comp {
     Animation(Animation),
     Ui(UiElement),
     Terrain(Terrain),
+    Audio(AudioSource),
+    Motion(Motion),
 }
 
 impl Comp {
@@ -78,6 +80,8 @@ impl Comp {
             Comp::Animation(_) => "Animation".into(),
             Comp::Ui(u) => format!("UI {:?}", u.kind),
             Comp::Terrain(_) => "Terrain".into(),
+            Comp::Audio(_) => "Audio Source".into(),
+            Comp::Motion(_) => "Model Animation".into(),
         }
     }
 }
@@ -311,7 +315,56 @@ impl Terrain {
     }
 }
 
+/// Plays a sound file from an object.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioSource {
+    pub sound: String,
+    pub volume: f32,
+    pub pitch: f32,
+    pub looped: bool,
+    pub play_on_start: bool,
+    /// Quieter with distance, and heard from its side.
+    pub in_world: bool,
+    pub range: f32,
+}
+impl Default for AudioSource {
+    fn default() -> Self {
+        Self { sound: String::new(), volume: 1.0, pitch: 1.0, looped: false, play_on_start: true, in_world: false, range: 20.0 }
+    }
+}
+/// Plays an animation that came inside a model.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Motion {
+    pub clip: String,
+    pub speed: f32,
+    pub looped: bool,
+    #[serde(skip)]
+    pub time: f32,
+}
+impl Default for Motion {
+    fn default() -> Self {
+        Self { clip: String::new(), speed: 1.0, looped: true, time: 0.0 }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+pub enum FileKind {
+    Model,
+    Image,
+    Sound,
+    Text,
+}
+/// An imported file. Its contents are stored beside the project.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileRef {
+    pub name: String,
+    pub kind: FileKind,
+    pub note: String,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Material {
     pub name: String,
     pub color: Rgb,
@@ -320,6 +373,39 @@ pub struct Material {
     pub emission: f32,
     pub texture: Texture,
     pub tiling: f32,
+    /// Picture files, or pictures inside a model; empty means none.
+    pub image: String,
+    pub normal_map: String,
+    pub metal_map: String,
+    pub glow_map: String,
+    pub glow: Rgb,
+    pub opacity: f32,
+    pub blend: bool,
+    /// Hides pixels that are more see-through than this.
+    pub cutoff: f32,
+    pub unlit: bool,
+}
+impl Default for Material {
+    fn default() -> Self {
+        Self {
+            name: "Default".into(),
+            color: [0.8; 3],
+            metallic: 0.0,
+            smoothness: 0.5,
+            emission: 0.0,
+            texture: Texture::None,
+            tiling: 1.0,
+            image: String::new(),
+            normal_map: String::new(),
+            metal_map: String::new(),
+            glow_map: String::new(),
+            glow: [0.0; 3],
+            opacity: 1.0,
+            blend: false,
+            cutoff: 0.0,
+            unlit: false,
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 pub enum Texture {
@@ -335,7 +421,7 @@ impl Texture {
 }
 impl Material {
     pub fn new(name: &str, color: Rgb, metallic: f32, smoothness: f32, texture: Texture) -> Self {
-        Self { name: name.into(), color, metallic, smoothness, emission: 0.0, texture, tiling: 1.0 }
+        Self { name: name.into(), color, metallic, smoothness, texture, ..Default::default() }
     }
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -381,6 +467,8 @@ pub struct Project {
     pub materials: Vec<Material>,
     pub scripts: Vec<Script>,
     pub prefabs: Vec<Prefab>,
+    #[serde(default)]
+    pub files: Vec<FileRef>,
     pub next_id: Id,
 }
 

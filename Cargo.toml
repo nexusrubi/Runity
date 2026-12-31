@@ -23,6 +23,12 @@ serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tga", "webp"] }
 log = "0.4"
 getrandom = { version = "0.2", features = ["js"] }
+cpal = "0.18.2"
+symphonia = { version = "0.6.1", default-features = false, features = ["aac", "adpcm", "aiff", "alac", "caf", "flac", "id3v2", "isomp4", "mp3", "ogg", "opt-simd-neon", "pcm", "vorbis", "wav"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+miniz_oxide = "0.9.1"
+bincode = "1"
+roxmltree = "0.21.3"
 ewebsock = { version = "0.8", features = ["tls"] }
 
 # eframe opens the window everywhere except on iOS, where its OpenGL support is missing and src/ios.rs does it.
@@ -51,6 +57,7 @@ winit = { version = "0.30", default-features = false, features = ["android-nativ
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
+cpal = { version = "0.18.2", features = ["wasm-bindgen"] }
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "Storage"] }
 rhai = { version = "1", features = ["f32_float", "wasm-bindgen"] }

@@ -69,6 +69,11 @@ pub fn run(p: &mut Project, cur: usize, tool: &str, a: &Value) -> Res<(Value, bo
             let i = p.materials.iter().position(|m| m.name == n);
             let old = i.map_or_else(|| Material::new(&n, [0.8; 3], 0.0, 0.4, Texture::None), |i| p.materials[i].clone());
             let m: Material = patched(&old, a, "material")?;
+            for t in [&m.image, &m.normal_map, &m.metal_map, &m.glow_map] {
+                if !t.is_empty() && !t.starts_with("model:") {
+                    file(p, t, FileKind::Image)?;
+                }
+            }
             let out = tidy(json!(m));
             match i {
                 Some(i) => p.materials[i] = m,
@@ -186,9 +191,11 @@ fn kind(c: &Comp) -> &'static str {
         Comp::Animation(_) => "Animation",
         Comp::Ui(_) => "Ui",
         Comp::Terrain(_) => "Terrain",
+        Comp::Audio(_) => "Audio",
+        Comp::Motion(_) => "Motion",
     }
 }
-const KINDS: [&str; 10] = ["Mesh", "Body", "Collider", "Light", "Camera", "Script", "Particles", "Animation", "Ui", "Terrain"];
+const KINDS: [&str; 12] = ["Mesh", "Body", "Collider", "Light", "Camera", "Script", "Particles", "Animation", "Ui", "Terrain", "Audio", "Motion"];
 
 fn brief(o: &Object) -> Value {
     let c: Vec<String> = o.comps.iter().map(|c| if let Comp::Script(s) = c { format!("Script:{}", s.name) } else { kind(c).into() }).collect();
@@ -224,6 +231,7 @@ fn overview(p: &Project, s: usize) -> Value {
         "materials": p.materials.iter().map(|m| &m.name).collect::<Vec<_>>(),
         "scripts": p.scripts.iter().map(|m| &m.name).collect::<Vec<_>>(),
         "prefabs": p.prefabs.iter().map(|m| &m.name).collect::<Vec<_>>(),
+        "files": p.files,
         "shapes": PRIMITIVES,
         "textures": Texture::ALL.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>(),
         "units": "metres and degrees; Y is up, -Z is forward, the ground is usually at y = 0",
@@ -241,6 +249,8 @@ fn blank(k: &str, v: &Value) -> Option<Comp> {
         "Animation" => Comp::Animation(Default::default()),
         "Ui" => Comp::Ui(UiElement::new(serde_json::from_value(v["kind"].clone()).unwrap_or(UiKind::Text))),
         "Terrain" => Comp::Terrain(Default::default()),
+        "Audio" => Comp::Audio(Default::default()),
+        "Motion" => Comp::Motion(Default::default()),
         _ => return None,
     })
 }
@@ -277,6 +287,14 @@ fn patched<T: serde::Serialize + serde::de::DeserializeOwned>(old: &T, v: &Value
         m.insert(k.clone(), x.clone());
     }
     serde_json::from_value(b).map_err(|e| format!("{what}: {e}"))
+}
+/// Checks that an imported file exists. Only the user can import files, in the app.
+fn file(p: &Project, name: &str, kind: FileKind) -> Res<()> {
+    if p.files.iter().any(|f| f.name == name && f.kind == kind) {
+        return Ok(());
+    }
+    let have = names(p.files.iter().filter(|f| f.kind == kind).map(|f| &f.name));
+    Err(format!("There is no imported {kind:?} file called {name}. The user can add files with Import in the app. Files of this kind: {}", if have.is_empty() { "none" } else { &have }))
 }
 fn vec3(v: &Value, k: &str, to: &mut Vec3) -> Res<()> {
     let Some(v) = v.get(k) else { return Ok(()) };
@@ -349,6 +367,8 @@ fn fill(p: &Project, s: usize, o: &mut Object, v: &Value) -> Res<()> {
             Comp::Animation(c) => Comp::Animation(patched(&c, x, k)?),
             Comp::Ui(c) => Comp::Ui(patched(&c, x, k)?),
             Comp::Terrain(c) => Comp::Terrain(patched(&c, x, k)?),
+            Comp::Audio(c) => Comp::Audio(patched(&c, x, k)?),
+            Comp::Motion(c) => Comp::Motion(patched(&c, x, k)?),
             c => c,
         };
         match at {
@@ -357,12 +377,18 @@ fn fill(p: &Project, s: usize, o: &mut Object, v: &Value) -> Res<()> {
         }
     }
     if let Some(m) = comp!(o, Mesh) {
-        if !PRIMITIVES.contains(&m.mesh.as_str()) {
-            return Err(format!("There is no shape called {}. Shapes: {}", m.mesh, PRIMITIVES.join(", ")));
+        match m.mesh.strip_prefix("model:") {
+            Some(f) => file(p, f, FileKind::Model)?,
+            None if PRIMITIVES.contains(&m.mesh.as_str()) => {}
+            None => return Err(format!("There is no shape called {}. Shapes: {}. Imported models are written model:File.glb", m.mesh, PRIMITIVES.join(", "))),
         }
-        if p.material(&m.material).is_none() {
+        // A model without a material uses the ones that came with it.
+        if !(m.material.is_empty() && m.mesh.starts_with("model:")) && p.material(&m.material).is_none() {
             return Err(format!("There is no material called {}. Make it with set_material first. Materials: {}", m.material, names(p.materials.iter().map(|m| &m.name))));
         }
+    }
+    if let Some(a) = comp!(o, Audio).filter(|a| !a.sound.is_empty()) {
+        file(p, &a.sound, FileKind::Sound)?;
     }
     if let Some(t) = comp!(o, Terrain)
         && !(t.size > 0.0 && t.size <= 2000.0)
@@ -393,7 +419,7 @@ fn add(p: &mut Project, s: usize, v: &Value, parent: Option<Id>, next: &mut Id, 
     o.parent = parent;
     if let Some(m) = v["shape"].as_str() {
         o.name = m.into();
-        o.comps.push(templates::renderer(m, v["material"].as_str().unwrap_or("Default")));
+        o.comps.push(templates::renderer(m, v["material"].as_str().unwrap_or(if m.starts_with("model:") { "" } else { "Default" })));
         if v["solid"].as_bool().unwrap_or(true) {
             o.comps.push(Comp::Collider(Collider::new(Shape::for_mesh(m))));
         }
@@ -457,6 +483,7 @@ pub fn merge(base: &Project, mine: &Project, theirs: &Project) -> Project {
     p.materials = join(&base.materials, &mine.materials, &theirs.materials, |x| x.name.clone());
     p.scripts = join(&base.scripts, &mine.scripts, &theirs.scripts, |x| x.name.clone());
     p.prefabs = join(&base.prefabs, &mine.prefabs, &theirs.prefabs, |x| x.name.clone());
+    p.files = join(&base.files, &mine.files, &theirs.files, |x| x.name.clone());
     p.next_id = mine.next_id.max(theirs.next_id);
     p
 }
@@ -489,6 +516,22 @@ mod tests {
         // What it made still runs, and still saves.
         let q: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert!(q == p);
+    }
+
+    #[test]
+    fn imported_files_can_be_used() {
+        let mut p = templates::create("t", "3D Core");
+        let car = json!({ "objects": [{ "shape": "model:Car.glb", "components": { "Audio": { "sound": "Horn.mp3" }, "Motion": { "clip": "Drive" } } }] });
+        assert!(go(&mut p, "add_objects", car.clone()).unwrap_err().contains("Car.glb"));
+        for (n, kind) in [("Car.glb", FileKind::Model), ("Horn.mp3", FileKind::Sound), ("Rust.png", FileKind::Image)] {
+            p.files.push(FileRef { name: n.into(), kind, note: String::new() });
+        }
+        go(&mut p, "add_objects", car).unwrap();
+        let o = p.scenes[0].objects.last().unwrap();
+        assert!(comp!(o, Mesh).unwrap().material.is_empty() && comp!(o, Motion).unwrap().clip == "Drive");
+        go(&mut p, "set_material", json!({ "name": "Rusty", "image": "Rust.png" })).unwrap();
+        assert!(go(&mut p, "set_material", json!({ "name": "Rusty", "image": "Car.glb" })).is_err());
+        assert_eq!(go(&mut p, "get_project", json!({})).unwrap()["files"][0]["name"], "Car.glb");
     }
 
     #[test]

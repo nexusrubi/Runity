@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds dist/snake-engine.apk (arm64). Needs ANDROID_HOME with an NDK, build-tools and platform android-35,
+# Builds dist/snake-engine.apk (arm64). Needs ANDROID_HOME with an NDK, build-tools and platform android-35, a JDK,
 # plus: rustup target add aarch64-linux-android
 # Set KEYSTORE and KEYSTORE_PASS to sign with your own key; otherwise a debug key is made.
 set -e
@@ -15,7 +15,9 @@ W=target/apk; rm -rf $W; mkdir -p $W/lib/arm64-v8a dist
 cp target/aarch64-linux-android/release/libsnake_engine.so $W/lib/arm64-v8a/
 "$BT/aapt2" compile --dir android/res -o $W/res.zip
 "$BT/aapt2" link -o $W/base.apk -I "$JAR" --manifest android/AndroidManifest.xml $W/res.zip
-(cd $W && zip -q0 base.apk lib/arm64-v8a/libsnake_engine.so)
+javac --release 11 -classpath "$JAR" -d $W/classes $(find android/java -name '*.java')
+"$BT/d8" --release --min-api 28 --lib "$JAR" --output $W $(find $W/classes -name '*.class')
+(cd $W && zip -q0 base.apk lib/arm64-v8a/libsnake_engine.so && zip -q base.apk classes.dex)
 "$BT/zipalign" -f -P 16 4 $W/base.apk $W/aligned.apk
 if [ -z "$KEYSTORE" ]; then
   KEYSTORE=target/debug.keystore; KEYSTORE_PASS=android

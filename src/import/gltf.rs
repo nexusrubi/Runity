@@ -104,6 +104,9 @@ pub fn read(bytes: &[u8], files: &Files) -> Result<Model, String> {
         (bytes, None)
     };
     let j: Value = serde_json::from_slice(json).map_err(|_| bad())?;
+    if j["asset"]["version"].as_str().is_some_and(|v| v.starts_with('1')) || j["meshes"].is_object() {
+        return Err("This is an old glTF 1 file. Export or download it as glTF 2 or GLB.".into());
+    }
     for e in list(&j, "extensionsRequired").iter().filter_map(|e| e.as_str()) {
         if e.contains("draco") || e.contains("meshopt") {
             return Err("This model is compressed (Draco or Meshopt). Download or export it without compression.".into());
@@ -215,8 +218,10 @@ pub fn read(bytes: &[u8], files: &Files) -> Result<Model, String> {
     }
     let mut keep = vec![false; m.nodes.len()];
     for (i, x) in list(&d.j, "nodes").iter().enumerate() {
-        for c in list(x, "children").iter().filter_map(us).filter(|c| *c < m.nodes.len()) {
-            m.nodes[c].parent = Some(i);
+        for c in list(x, "children").iter().filter_map(us) {
+            if let Some(n) = m.nodes.get_mut(c) {
+                n.parent = Some(i);
+            }
         }
     }
     // Only draw what the file's main scene shows.

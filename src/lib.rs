@@ -1,8 +1,12 @@
 //! Snake Engine: a touch-first 3D game engine and editor.
 pub mod ai;
 pub mod app;
+pub mod assets;
+pub mod audio;
 pub mod editor;
+pub mod files;
 pub mod game;
+pub mod import;
 #[cfg(target_os = "ios")]
 pub mod ios;
 pub mod link;

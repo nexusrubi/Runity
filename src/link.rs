@@ -446,6 +446,16 @@ fn copy(ctx: &egui::Context, t: &str) -> Result<(), String> {
     ctx.copy_text(t.into());
     Ok(())
 }
+/// Calls a method without arguments on the app's own Java class.
+#[cfg(target_os = "android")]
+pub fn call_activity(name: &'static jni::strings::JNIStr) -> jni::errors::Result<()> {
+    let Some(a) = ANDROID.get() else { return Ok(()) };
+    let vm = unsafe { jni::JavaVM::from_raw(a.vm_as_ptr() as _) };
+    vm.attach_current_thread(|env| {
+        let act = unsafe { jni::objects::JObject::from_raw(env, a.activity_as_ptr() as _) };
+        env.call_method(&act, name, jni::jni_sig!("()V"), &[]).map(|_| ())
+    })
+}
 /// The window toolkit has no clipboard on Android, so ask the system for it.
 #[cfg(target_os = "android")]
 fn copy(_: &egui::Context, t: &str) -> Result<(), String> {

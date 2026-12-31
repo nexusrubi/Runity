@@ -106,6 +106,8 @@ pub enum Icon {
     Plus,
     Book,
     Chevron,
+    Sound,
+    Image,
 }
 
 pub fn icon(p: &egui::Painter, r: Rect, i: Icon, c: Color32) {
@@ -271,6 +273,19 @@ pub fn icon(p: &egui::Painter, r: Rect, i: Icon, c: Color32) {
             p.rect_stroke(bx(-0.75, -0.75, 0.3, 0.3), s * 0.15, st, egui::StrokeKind::Middle);
             p.rect_filled(bx(-0.2, -0.2, 0.8, 0.8), s * 0.15, c);
         }
+        Icon::Sound => {
+            poly(vec![at(-0.85, -0.3), at(-0.45, -0.3), at(-0.45, 0.3), at(-0.85, 0.3)], c);
+            poly(vec![at(-0.5, -0.3), at(0.05, -0.75), at(0.05, 0.75), at(-0.5, 0.3)], c);
+            for r in [0.35, 0.7] {
+                let a: Vec<Pos2> = (-4..=4).map(|k| { let a = k as f32 * 0.2; at(0.15 + r * a.cos(), r * a.sin() * 1.1) }).collect();
+                p.add(egui::Shape::line(a, st));
+            }
+        }
+        Icon::Image => {
+            path(vec![at(-0.85, -0.7), at(0.85, -0.7), at(0.85, 0.7), at(-0.85, 0.7)]);
+            p.circle_filled(at(-0.4, -0.25), s * 0.18, c);
+            poly(vec![at(-0.7, 0.55), at(0.15, -0.3), at(0.7, 0.55)], c);
+        }
         Icon::Trash => {
             line(at(-0.75, -0.55), at(0.75, -0.55));
             line(at(-0.25, -0.8), at(0.25, -0.8));
@@ -347,6 +362,8 @@ pub fn tint(i: Icon) -> Color32 {
         Icon::Terrain => Color32::from_rgb(130, 200, 110),
         Icon::Body => Color32::from_rgb(255, 130, 150),
         Icon::Animation => Color32::from_rgb(255, 120, 200),
+        Icon::Sound => Color32::from_rgb(110, 210, 255),
+        Icon::Image => Color32::from_rgb(255, 190, 120),
         _ => TXT,
     }
 }

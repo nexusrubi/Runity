@@ -37,8 +37,8 @@ jobs:
       - if: matrix.kind == 'sim'
         run: ios/test.sh
         env:
-          TAPS: 6,122,140;12,362,138;18,780,397;30,442,21
-          SHOTS: 9
+          TAPS: 6,122,140;12,362,138;18,780,397;30,442,21;42,814,29;46,638,410;50,664,125
+          SHOTS: 15
       - if: matrix.kind == 'sim' && !cancelled()
         uses: actions/upload-artifact@v4
         with: { name: simulator-pictures, path: target/ios-test }

@@ -460,6 +460,7 @@ pub fn create(name: &str, template: &str) -> Project {
         materials: materials(),
         scripts: scripts.into_iter().map(|(n, c)| Script { name: n.into(), code: c.into() }).collect(),
         prefabs,
+        files: vec![],
         next_id: b.next,
     }
 }

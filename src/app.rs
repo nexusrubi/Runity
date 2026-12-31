@@ -209,9 +209,9 @@ impl App {
         Self { io, hub, editor: None, logo, link: Link::new(), settle: 4 }
     }
 
-    fn open(&mut self, id: u32) {
+    fn open(&mut self, ctx: &egui::Context, id: u32) {
         match storage::load(id) {
-            Some(p) => self.editor = Some(Editor::new(id, p, self.logo.clone())),
+            Some(p) => self.editor = Some(Editor::new(ctx, id, p, self.logo.clone())),
             None => self.hub.error = "That project could not be read.".into(),
         }
     }
@@ -341,7 +341,7 @@ impl App {
                                             }
                                             if icon_button(ui, Icon::Copy, false, 26.0, "Copy").clicked() && let Some(p) = storage::load(e.id) {
                                                 let id = h.list.iter().map(|e| e.id).max().unwrap_or(0) + 1;
-                                                if storage::save(id, &p) {
+                                                if storage::copy_files(e.id, id) && storage::save(id, &p) {
                                                     h.list.insert(0, storage::Entry { id, name: format!("{} copy", e.name), template: e.template.clone() });
                                                     storage::save_list(&h.list);
                                                 }
@@ -403,7 +403,7 @@ impl App {
                             h.list.insert(0, storage::Entry { id, name: p.name.clone(), template: t.into() });
                             storage::save_list(&h.list);
                             h.error = if storage::save(id, &p) { String::new() } else { "This device did not let Snake Engine save. Your work will be lost when you close it.".into() };
-                            self.editor = Some(Editor::new(id, p, self.logo.clone()));
+                            self.editor = Some(Editor::new(ui.ctx(), id, p, self.logo.clone()));
                             h.page = Page::Projects;
                         }
                     });
@@ -434,7 +434,7 @@ impl App {
             }
         });
         if let Some(id) = open {
-            self.open(id);
+            self.open(ui.ctx(), id);
         }
     }
 }
@@ -482,6 +482,7 @@ impl App {
             e.store();
         }
         self.io.touches.clear();
+        crate::audio::sleep();
     }
 
     pub fn after(&mut self, out: &mut egui::FullOutput) {
@@ -523,7 +524,7 @@ impl App {
             if let Some(e) = &mut self.editor {
                 e.store();
             }
-            self.open(id);
+            self.open(&ctx, id);
         }
         self.link.picture(&ctx, self.editor.as_ref(), &self.io);
         match &mut self.editor {
@@ -535,6 +536,11 @@ impl App {
                 }
             }
             None => self.hub(ui),
+        }
+        crate::audio::tick(self.editor.as_ref().is_some_and(|e| e.paused()));
+        if crate::audio::busy() {
+            // Without regular signs of life the sound goes quiet.
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
     }
 }

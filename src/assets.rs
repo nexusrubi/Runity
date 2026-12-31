@@ -1,8 +1,7 @@
-//! Imported files and everything made from them: models, images, sounds, texts and custom shapes.
+//! Imported files and everything made from them: models, images, sounds and texts.
 use crate::audio;
 use crate::mesh::{self, Mesh};
-use crate::scene::{FileKind, Material, Project};
-use crate::shape::Shape3;
+use crate::scene::{FileKind, Material};
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -123,6 +122,15 @@ impl Model {
         }
         Ok(self)
     }
+    /// Makes everything larger or smaller by putting it all under one more node.
+    pub fn resize(&mut self, by: f32) {
+        for n in &mut self.nodes {
+            n.parent = Some(n.parent.map_or(0, |p| p + 1));
+        }
+        self.nodes.insert(0, Node::new("Size", None, Mat4::from_scale(Vec3::splat(by))));
+        self.skins.iter_mut().flat_map(|s| &mut s.joints).for_each(|j| *j += 1);
+        self.clips.iter_mut().flat_map(|c| &mut c.tracks).for_each(|t| t.node += 1);
+    }
     pub fn rest(&self) -> Pose {
         self.nodes.iter().map(|n| (n.t, n.r, n.s)).collect()
     }
@@ -201,21 +209,25 @@ fn unpack(b: &[u8]) -> Option<Model> {
     bincode::deserialize(&miniz_oxide::inflate::decompress_to_vec(&b[1..]).ok()?).ok()
 }
 
+/// The longest side a picture may have.
+pub const BIG: u32 = if cfg!(target_arch = "wasm32") { 1024 } else { 2048 };
 pub struct Picture {
     pub size: [usize; 2],
     pub rgba: Vec<u8>,
 }
 /// Decodes an image and shrinks it when it is too big for a phone's graphics memory.
-pub fn decode_image(bytes: &[u8], name: &str) -> Option<Picture> {
+pub fn decode_image(bytes: &[u8], name: &str, max: u32) -> Option<Picture> {
     let fmt = image::guess_format(bytes).ok().or_else(|| image::ImageFormat::from_path(name.to_lowercase()).ok()).unwrap_or(image::ImageFormat::Tga);
     let i = image::load_from_memory_with_format(bytes, fmt).ok()?;
-    let max = if cfg!(target_arch = "wasm32") { 1024 } else { 2048 };
     let i = if i.width().max(i.height()) > max { i.resize(max, max, image::imageops::FilterType::Triangle) } else { i };
     let i = i.to_rgba8();
     Some(Picture { size: [i.width() as usize, i.height() as usize], rgba: i.into_raw() })
 }
 
-type Sculpt = Arc<(Vec<f32>, Vec<u8>)>;
+/// Tests that use the store take turns.
+#[cfg(test)]
+pub static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Default)]
 struct Store {
     models: HashMap<String, Arc<Model>>,
@@ -223,11 +235,10 @@ struct Store {
     sounds: HashMap<String, Arc<audio::Clip>>,
     texts: HashMap<String, Arc<String>>,
     meshes: HashMap<String, Arc<Mesh>>,
-    shapes: HashMap<String, (u64, Shape3)>,
-    sculpts: HashMap<String, Sculpt>,
-    made: HashMap<String, String>,
-    rev: u64,
+    /// Pictures decoded ahead of time, waiting to go to the graphics chip.
+    ready: HashMap<String, Picture>,
     epoch: u64,
+    rev: u64,
 }
 static STORE: LazyLock<RwLock<Store>> = LazyLock::new(Default::default);
 fn read() -> std::sync::RwLockReadGuard<'static, Store> {
@@ -237,41 +248,63 @@ fn write() -> std::sync::RwLockWriteGuard<'static, Store> {
     STORE.write().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Forgets everything; called when another project opens.
-pub fn clear() {
+/// Forgets everything, for when another project opens. Returns a ticket for loading into the new one.
+pub fn clear() -> u64 {
     let mut s = write();
-    let e = s.epoch + 1;
-    *s = Store { epoch: e, rev: s.rev + 1, ..Default::default() };
+    let (epoch, rev) = (s.epoch + 1, s.rev + 1);
+    *s = Store { epoch, rev, ..Default::default() };
+    epoch
 }
 pub fn epoch() -> u64 {
     read().epoch
 }
+/// Changes whenever a file is replaced, so that copies on the graphics chip are renewed.
+pub fn revision() -> u64 {
+    read().rev
+}
+/// Large pictures are shrunk further when a model brings many of them.
+fn limit(m: &Model) -> u32 {
+    if m.images.len() > 4 { 1024 } else { BIG }
+}
 
-/// Makes a stored file ready for use.
-pub fn load(name: &str, kind: FileKind, bytes: Vec<u8>) -> Result<(), String> {
+/// Makes a stored file ready for use. Does nothing when another project was opened since `epoch`.
+pub fn load(name: &str, kind: FileKind, bytes: Vec<u8>, epoch: u64) -> Result<(), String> {
+    // The slow work happens before the lock is taken.
+    let mut model = None;
+    let mut sound = None;
+    let mut ready = vec![];
     match kind {
         FileKind::Model => {
             let m = unpack(&bytes).ok_or("The saved copy of this model is damaged.")?;
-            let mut s = write();
-            s.meshes.retain(|k, _| !k.starts_with("model:"));
-            s.models.insert(name.into(), Arc::new(m));
+            for (i, b) in m.images.iter().enumerate() {
+                ready.extend(decode_image(b, "", limit(&m)).map(|p| (format!("model:{name}:{i}"), p)));
+            }
+            model = Some(m);
         }
+        FileKind::Sound => sound = Some(audio::decode(&bytes, name)?),
+        FileKind::Image => ready.extend(decode_image(&bytes, name, BIG).map(|p| (name.to_string(), p))),
+        FileKind::Text => {}
+    }
+    let mut s = write();
+    if s.epoch != epoch {
+        return Ok(());
+    }
+    s.rev += 1;
+    s.ready.extend(ready);
+    match kind {
+        FileKind::Model => {
+            s.meshes.retain(|k, _| model_key(k).is_none_or(|k| k.0 != name));
+            s.models.extend(model.map(|m| (name.into(), Arc::new(m))));
+        }
+        FileKind::Sound => s.sounds.extend(sound.map(|c| (name.into(), Arc::new(c)))),
         FileKind::Image => {
-            write().images.insert(name.into(), Arc::new(bytes));
-        }
-        FileKind::Sound => {
-            let c = audio::decode(&bytes, name)?;
-            write().sounds.insert(name.into(), Arc::new(c));
+            s.images.insert(name.into(), Arc::new(bytes));
         }
         FileKind::Text => {
-            write().texts.insert(name.into(), Arc::new(String::from_utf8_lossy(&bytes).into_owned()));
+            s.texts.insert(name.into(), Arc::new(String::from_utf8_lossy(&bytes).into_owned()));
         }
     }
     Ok(())
-}
-pub fn has(name: &str) -> bool {
-    let s = read();
-    s.models.contains_key(name) || s.images.contains_key(name) || s.sounds.contains_key(name) || s.texts.contains_key(name)
 }
 pub fn model(name: &str) -> Option<Arc<Model>> {
     read().models.get(name).cloned()
@@ -284,38 +317,30 @@ pub fn model_key(key: &str) -> Option<(&str, Option<usize>)> {
         None => Some((k, None)),
     }
 }
-/// Raw bytes of an image file, or of an image inside a model ("model:Name:2").
-pub fn image(key: &str) -> Option<Arc<Vec<u8>>> {
-    if let Some((m, i)) = key.strip_prefix("model:").and_then(|k| k.rsplit_once(':')) {
-        return model(m)?.images.get(i.parse::<usize>().ok()?).map(|b| Arc::new(b.clone()));
+/// The pixels of an image file, or of an image inside a model ("model:Name:2").
+pub fn picture(key: &str) -> Option<Picture> {
+    if let Some(p) = write().ready.remove(key) {
+        return Some(p);
     }
-    read().images.get(key).cloned()
+    if let Some((m, i)) = key.strip_prefix("model:").and_then(|k| k.rsplit_once(':')) {
+        let m = model(m)?;
+        return decode_image(m.images.get(i.parse::<usize>().ok()?)?, "", limit(&m));
+    }
+    let b = read().images.get(key).cloned()?;
+    decode_image(&b, key, BIG)
 }
+/// A small copy of an image file for lists.
+pub fn thumb(name: &str) -> Option<Picture> {
+    let b = read().images.get(name).cloned()?;
+    decode_image(&b, name, 256)
+}
+/// Finds a sound by its file name, with or without the ending.
 pub fn sound(name: &str) -> Option<Arc<audio::Clip>> {
     let s = read();
     s.sounds.get(name).or_else(|| s.sounds.iter().find(|(k, _)| k.rsplit_once('.').map_or(k.as_str(), |a| a.0).eq_ignore_ascii_case(name)).map(|k| k.1)).cloned()
 }
 pub fn text(name: &str) -> Option<Arc<String>> {
     read().texts.get(name).cloned()
-}
-pub fn sculpt(hash: &str) -> Option<Sculpt> {
-    read().sculpts.get(hash).cloned()
-}
-/// Remembers hand made terrain and returns a short name for it.
-pub fn put_sculpt(h: &[f32], paint: &[u8]) -> String {
-    let mut x: u64 = 0xcbf29ce484222325;
-    for v in h.iter().map(|f| f.to_bits()).chain(paint.iter().map(|b| *b as u32)) {
-        x = (x ^ v as u64).wrapping_mul(0x100000001b3);
-    }
-    let k = format!("{x:x}");
-    if !read().sculpts.contains_key(&k) {
-        let mut s = write();
-        if s.sculpts.len() > 24 {
-            s.sculpts.clear();
-        }
-        s.sculpts.insert(k.clone(), Arc::new((h.to_vec(), paint.to_vec())));
-    }
-    k
 }
 
 /// The triangles behind a mesh name.
@@ -325,13 +350,11 @@ pub fn mesh(key: &str) -> Arc<Mesh> {
     }
     let m = if let Some((name, part)) = model_key(key) {
         // Not loaded yet: show nothing, and ask again next time.
-        let Some(m) = model(name) else { return Arc::new(Mesh::default()) };
+        let Some(m) = model(name) else { return Default::default() };
         match part {
             Some(i) => m.parts.get(i).map(|p| p.mesh.clone()).unwrap_or_default(),
             None => m.merged(),
         }
-    } else if let Some(n) = key.strip_prefix("shape:") {
-        read().shapes.get(n).map(|s| s.1.to_mesh()).unwrap_or_default()
     } else {
         mesh::build(key)
     };
@@ -342,34 +365,4 @@ pub fn mesh(key: &str) -> Arc<Mesh> {
     }
     s.meshes.insert(key.into(), m.clone());
     m
-}
-/// Changes whenever a custom shape is edited.
-pub fn revision(key: &str) -> u64 {
-    key.strip_prefix("shape:").and_then(|n| read().shapes.get(n).map(|s| s.0)).unwrap_or(0)
-}
-/// Copies shapes, made sounds and songs from the project when they changed.
-pub fn sync(p: &Project) {
-    for x in &p.shapes {
-        if read().shapes.get(&x.name).is_none_or(|s| s.1 != *x) {
-            let mut s = write();
-            s.rev += 1;
-            let r = s.rev;
-            s.shapes.insert(x.name.clone(), (r, x.clone()));
-            s.meshes.remove(&format!("shape:{}", x.name));
-        }
-    }
-    let mut make = |name: &str, sig: String, f: &dyn Fn() -> audio::Clip| {
-        if read().made.get(name) != Some(&sig) {
-            let c = Arc::new(f());
-            let mut s = write();
-            s.sounds.insert(name.into(), c);
-            s.made.insert(name.into(), sig);
-        }
-    };
-    for x in &p.fx {
-        make(&x.name, format!("{x:?}"), &|| x.render());
-    }
-    for x in &p.songs {
-        make(&x.name, format!("{x:?}"), &|| x.render());
-    }
 }

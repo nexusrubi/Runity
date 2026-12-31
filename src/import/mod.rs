@@ -66,10 +66,10 @@ fn unzip(b: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut total = 0u64;
     for i in 0..z.len() {
         let Ok(f) = z.by_index(i) else { continue };
-        if f.is_dir() || f.name().contains("__MACOSX") {
+        let Ok(name) = f.name().map(|n| n.to_string()) else { continue };
+        if f.is_dir() || name.contains("__MACOSX") {
             continue;
         }
-        let name = f.name().to_string();
         let mut v = vec![];
         // Read with a limit, so a harmful archive cannot fill the memory.
         let _ = f.take(400 << 20).read_to_end(&mut v);
@@ -94,6 +94,14 @@ pub fn model(name: &str, bytes: &[u8], files: &Files) -> Result<Model, String> {
         e => Err(format!("Unknown model type .{e}")),
     }?;
     let mut m = m.finish()?;
+    // Files made in other units come out tiny or enormous.
+    let (a, b) = m.merged().bounds();
+    let long = (b - a).max_element();
+    // These kinds do not say what their numbers mean, so a spider can be 100 metres tall.
+    let most = if matches!(ext(name).as_str(), "obj" | "stl" | "ply") { 20.0 } else { 300.0 };
+    if long.is_finite() && long > 0.0 && !(0.05..most).contains(&long) {
+        m.resize(2.0 / long);
+    }
     // Pictures inside a model are stored with it, under its own name.
     for x in &mut m.mats {
         for t in [&mut x.image, &mut x.normal_map, &mut x.metal_map, &mut x.glow_map] {
@@ -130,7 +138,7 @@ pub fn import(mut files: Vec<(String, Vec<u8>)>) -> (Vec<Asset>, Vec<String>) {
             match model(&n, bytes, &files) {
                 Ok(m) => {
                     let t: usize = m.parts.iter().map(|p| p.mesh.idx.len() / 3).sum();
-                    let clips = if m.clips.is_empty() { String::new() } else { format!(", {} animations", m.clips.len()) };
+                    let clips = if m.clips.is_empty() { String::new() } else { format!(", animations: {}", m.clips.iter().take(40).map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")) };
                     out.push(Asset { name: n, kind: FileKind::Model, bytes: pack(&m), note: format!("{t} triangles{clips}") });
                 }
                 Err(e) => bad.push(format!("{n}: {e}")),
@@ -138,7 +146,7 @@ pub fn import(mut files: Vec<(String, Vec<u8>)>) -> (Vec<Asset>, Vec<String>) {
         } else if is_image(&e) {
             // Textures that came along with a model are already inside it.
             if !models || files.len() == 1 {
-                match crate::assets::decode_image(bytes, &n) {
+                match crate::assets::decode_image(bytes, &n, crate::assets::BIG) {
                     Some(p) => out.push(Asset { name: n, kind: FileKind::Image, note: format!("{} x {}", p.size[0], p.size[1]), bytes: bytes.clone() }),
                     None => bad.push(format!("{n}: this picture could not be read.")),
                 }

@@ -111,9 +111,9 @@ impl<'a> Bin<'a> {
                     let l = self.u32()?;
                     P::S(self.take(l)?.to_vec())
                 }
-                t @ (b'f' | b'd' | b'l' | b'i' | b'b') => {
+                t @ (b'f' | b'd' | b'l' | b'i' | b'b' | b'c') => {
                     let (n, enc, l) = (self.u32()?, self.u32()?, self.u32()?);
-                    let w = match t { b'd' | b'l' => 8, b'b' => 1, _ => 4 };
+                    let w = match t { b'd' | b'l' => 8, b'b' | b'c' => 1, _ => 4 };
                     let raw = self.take(if enc == 1 { l } else { n.checked_mul(w)? })?;
                     let raw = if enc == 1 { miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(raw, n.checked_mul(w)?).ok()? } else { raw.to_vec() };
                     P::A(raw.chunks_exact(w).map(|c| match t {

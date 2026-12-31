@@ -8,7 +8,8 @@ use crate::render::Frame;
 use crate::scene::*;
 use crate::style::*;
 use crate::templates::{self, Build};
-use crate::storage;
+use crate::files::{Importer, News};
+use crate::{assets, audio, storage};
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use glam::{Mat4, Quat, Vec3};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -49,6 +50,7 @@ enum Asset {
     Script(usize),
     Material(usize),
     Prefab(usize),
+    File(usize),
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Folder {
@@ -56,6 +58,7 @@ enum Folder {
     Scripts,
     Materials,
     Prefabs,
+    Files,
 }
 
 struct OrbitCam {
@@ -168,7 +171,8 @@ pub struct Editor {
     anim_t: f32,
     anim_play: bool,
     sim: ParticleSim,
-    meshes: HashMap<String, mesh::Mesh>,
+    files: Importer,
+    thumbs: HashMap<String, Option<egui::TextureHandle>>,
     saved: bool,
     view: Rect,
 }
@@ -176,13 +180,16 @@ pub struct Editor {
 const TAGS: [&str; 6] = ["Untagged", "Player", "Enemy", "Coin", "MainCamera", "Respawn"];
 
 impl Editor {
-    pub fn new(id: u32, p: Project, logo: egui::TextureHandle) -> Self {
+    pub fn new(ctx: &egui::Context, id: u32, p: Project, logo: egui::TextureHandle) -> Self {
         let mut logs = vec![];
         push_log(&mut logs, Level::Info, format!("Opened {}", p.name), "", 0);
         let folded = p.scenes.iter().flat_map(|s| &s.objects).filter_map(|o| o.parent).collect();
+        let files = Importer::new(ctx, id, &p);
         Self {
             id,
             logo,
+            files,
+            thumbs: HashMap::new(),
             snap: p.clone(),
             p,
             undo: vec![],
@@ -221,7 +228,6 @@ impl Editor {
             anim_t: 0.0,
             anim_play: false,
             sim: ParticleSim::default(),
-            meshes: HashMap::new(),
             saved: true,
             view: Rect::NOTHING,
         }
@@ -238,15 +244,24 @@ impl Editor {
     pub fn scene_index(&self) -> usize {
         self.scene
     }
+    pub fn paused(&self) -> bool {
+        self.game.is_some() && self.paused
+    }
     pub fn view_rect(&self) -> Rect {
         self.view
     }
     pub fn store(&mut self) {
         self.saved = storage::save(self.id, &self.p);
     }
+    /// Loads files that this project lists and the one before did not, for example after Undo.
+    fn catch_up(&mut self, before: &Project) {
+        self.files.reload(self.p.files.iter().filter(|f| !before.files.contains(f)).cloned().collect());
+    }
     /// Shows a changed project from the server. It can be undone like any other change.
     pub fn take(&mut self, p: Project) {
-        self.undo.push(std::mem::replace(&mut self.p, p));
+        let old = std::mem::replace(&mut self.p, p);
+        self.catch_up(&old);
+        self.undo.push(old);
         if self.undo.len() > 50 {
             self.undo.remove(0);
         }
@@ -368,6 +383,73 @@ impl Editor {
             self.cam.dist = 6.0;
         }
     }
+    /// Puts an imported model into the scene, at a size and place that make sense.
+    fn add_model(&mut self, name: &str) {
+        let key = format!("model:{name}");
+        let (a, b) = assets::mesh(&key).bounds();
+        let (a, b) = if a.is_finite() && b.is_finite() { (a, b) } else { (Vec3::ZERO, Vec3::ONE) };
+        let (size, long) = (b - a, (b - a).max_element());
+        let clip = assets::model(name).and_then(|m| m.clips.first().map(|c| c.name.clone()));
+        let title = name.rsplit_once('.').map_or(name, |n| n.0);
+        self.create(None, |b| {
+            let mut c = vec![templates::renderer(&key, "")];
+            // Rooms and landscapes are walked in, other things are bumped into.
+            c.push(Comp::Collider(if long > 12.0 { Collider::new(Shape::Mesh) } else { Collider { center: a + size * 0.5, size: size.max(Vec3::splat(0.001)), ..Collider::new(Shape::Box) } }));
+            c.extend(clip.map(|clip| Comp::Motion(Motion { clip, ..Default::default() })));
+            b.add(title, [0.0, -a.y, 0.0], c);
+        });
+        self.focus();
+    }
+    fn import(&mut self) {
+        if let Err(e) = self.files.pick() {
+            push_log(&mut self.logs, Level::Warn, e, "", 0);
+        }
+    }
+    /// Takes in files that finished importing.
+    fn receive(&mut self) {
+        for n in self.files.poll() {
+            match n {
+                News::File(f) => {
+                    self.thumbs.remove(&f.name);
+                    let (name, kind) = (f.name.clone(), f.kind);
+                    let i = match self.p.files.iter().position(|x| x.name == f.name) {
+                        Some(i) => {
+                            self.p.files[i] = f;
+                            i
+                        }
+                        None => {
+                            self.p.files.push(f);
+                            self.p.files.len() - 1
+                        }
+                    };
+                    push_log(&mut self.logs, Level::Info, format!("Imported {name}"), "", 0);
+                    if kind == FileKind::Model && self.game.is_none() {
+                        self.add_model(&name);
+                    } else {
+                        (self.panels[2], self.bottom, self.folder) = (true, Bottom::Project, Folder::Files);
+                        (self.sel, self.asset) = (None, Some(Asset::File(i)));
+                    }
+                }
+                News::Bad(e) => push_log(&mut self.logs, Level::Error, e, "", 0),
+                News::Done => {}
+            }
+        }
+    }
+    fn names(&self, kind: FileKind) -> Vec<String> {
+        self.p.files.iter().filter(|f| f.kind == kind).map(|f| f.name.clone()).collect()
+    }
+    fn thumb(&mut self, ctx: &egui::Context, i: usize) -> Option<egui::TextureHandle> {
+        let f = &self.p.files[i];
+        if f.kind != FileKind::Image {
+            return None;
+        }
+        if !self.thumbs.contains_key(&f.name) {
+            let p = assets::thumb(&f.name)?;
+            let t = ctx.load_texture(&f.name, egui::ColorImage::from_rgba_unmultiplied(p.size, &p.rgba), egui::TextureOptions::LINEAR);
+            self.thumbs.insert(f.name.clone(), Some(t));
+        }
+        self.thumbs.get(&f.name).cloned().flatten()
+    }
     fn tree(&self, id: Id) -> Vec<Object> {
         let objs = self.objs();
         let ids = subtree(&objs, id);
@@ -435,6 +517,7 @@ impl Editor {
             return self.stop();
         }
         self.logs.clear();
+        audio::stop_all();
         self.game = Some(Game::new(&self.p, self.scene));
         self.paused = false;
         self.hud = Hud::default();
@@ -442,6 +525,7 @@ impl Editor {
     }
     fn stop(&mut self) {
         if self.game.take().is_some() {
+            audio::stop_all();
             self.center = Center::Scene;
             if self.sel.is_some_and(|s| self.get(s).is_none()) {
                 self.sel = None;
@@ -454,12 +538,21 @@ impl Editor {
             let (s, _, t) = world_matrices(&objs)[i].0.to_scale_rotation_translation();
             self.cam.target = t;
             self.cam.dist = (s.abs().max_element() * 3.0).clamp(4.0, 60.0);
+            if let Some(r) = comp!(objs[i], Mesh).filter(|m| m.mesh.starts_with("model:")) {
+                let (a, b) = assets::mesh(&r.mesh).bounds();
+                if a.is_finite() && b.is_finite() {
+                    self.cam.target = world_matrices(&objs)[i].0.transform_point3((a + b) * 0.5);
+                    self.cam.dist = ((b - a) * s.abs()).length().mul_add(1.6, 0.0).clamp(0.6, 300.0);
+                }
+            }
         }
     }
     fn history(&mut self, back: bool) {
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
         if let Some(p) = from.pop() {
-            to.push(std::mem::replace(&mut self.p, p));
+            let old = std::mem::replace(&mut self.p, p);
+            to.push(old.clone());
+            self.catch_up(&old);
             self.snap = self.p.clone();
             self.scene = self.scene.min(self.p.scenes.len() - 1);
             self.script = self.script.min(self.p.scripts.len().saturating_sub(1));
@@ -504,6 +597,7 @@ impl Editor {
                 }
             }
         }
+        self.receive();
         self.tick(&ctx, io);
 
         let full = self.game.is_some() && self.maximize && self.center == Center::Game;
@@ -544,6 +638,16 @@ impl Editor {
             }
         });
         self.windows(&ctx, io, link);
+        if self.files.busy() {
+            let r = Rect::from_center_size(pos2(self.view.center().x, self.view.top() + 28.0), vec2(150.0, 34.0));
+            egui::Area::new(egui::Id::unique("busy")).fixed_pos(r.min).order(egui::Order::Foreground).show(&ctx, |ui| {
+                float_bar(ui, r, false, |ui| {
+                    ui.add_space(6.0);
+                    ui.spinner();
+                    ui.label(RichText::new("Loading files").color(Color32::WHITE));
+                });
+            });
+        }
 
         // Record one undo step when an edit is finished, and save it.
         let busy = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
@@ -558,6 +662,7 @@ impl Editor {
         }
         if exit {
             self.stop();
+            audio::stop_all();
             self.save();
             let mut l = storage::list();
             l.iter_mut().filter(|e| e.id == self.id).for_each(|e| e.name = self.p.name.clone());
@@ -721,6 +826,9 @@ impl Editor {
                 if self.sel.is_some() && item(ui, "Prefab From Selection") {
                     self.make_prefab(self.sel.unwrap());
                 }
+                if item(ui, "Import Files...") {
+                    self.import();
+                }
                 if item(ui, "Import Project Code...") {
                     self.win = Some(Win::Build);
                 }
@@ -733,7 +841,7 @@ impl Editor {
                     self.win = Some(Win::AddComp);
                 }
                 if let Some(mut o) = self.sel.and_then(|s| self.get(s)) {
-                    for cat in ["Mesh", "Physics", "Rendering", "Effects", "UI", "Scripts"] {
+                    for cat in ["Mesh", "Physics", "Rendering", "Effects", "Audio", "UI", "Scripts"] {
                         ui.menu_button(cat, |ui| {
                             for (_, n, c) in self.catalog().into_iter().filter(|c| c.0 == cat) {
                                 if item(ui, &n) {
@@ -788,6 +896,19 @@ impl Editor {
                 self.add_prefab(i);
             }
         }
+        if item(ui, "Import File...") {
+            self.import();
+        }
+        let models = self.names(FileKind::Model);
+        if !models.is_empty() {
+            ui.menu_button("My Models", |ui| {
+                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| for m in models {
+                    if item(ui, &m) {
+                        self.add_model(&m);
+                    }
+                });
+            });
+        }
         ui.separator();
         if item(ui, "Create Empty") {
             self.create(None, |b| { b.add("GameObject", [0.0; 3], vec![]); });
@@ -825,6 +946,10 @@ impl Editor {
                 self.create(None, |b| { b.add("Particle System", [0.0; 3], vec![Comp::Particles(Particles::default())]); });
             }
         });
+        if item(ui, "Audio Source") {
+            let sound = self.names(FileKind::Sound).into_iter().next().unwrap_or_default();
+            self.create(None, |b| { b.add("Audio Source", [0.0; 3], vec![Comp::Audio(AudioSource { sound, ..Default::default() })]); });
+        }
         ui.menu_button("Light", |ui| {
             for k in [LightKind::Directional, LightKind::Point, LightKind::Spot] {
                 if item(ui, &format!("{k:?} Light")) {
@@ -1086,7 +1211,16 @@ impl Editor {
             self.cam.dist = (self.cam.dist * (1.0 - s * 0.0015)).clamp(0.5, 400.0);
         }
 
-        let mut f = Frame::build(&objs, &self.p.materials, &self.env(), view, proj, self.cam.target, self.sel);
+        // The selected model shows its animation without pressing Play.
+        let shown = picked.filter(|&i| self.game.is_none() && comp!(objs[i], Motion).is_some()).map(|i| {
+            let mut l = objs.clone();
+            if let Some(m) = comp!(mut l[i], Motion) {
+                m.time = ctx.input(|i| i.time) as f32 * m.speed;
+            }
+            ctx.request_repaint();
+            l
+        });
+        let mut f = Frame::build(shown.as_ref().unwrap_or(&objs), &self.p.materials, &self.env(), view, proj, self.cam.target, self.sel);
         f.grid = self.grid;
         if let Some(i) = picked.filter(|&i| comp!(objs[i], Particles).is_some()) {
             f.dots = self.sim.tick(&objs, Some(objs[i].id), ctx.input(|i| i.stable_dt).min(0.05));
@@ -1200,8 +1334,8 @@ impl Editor {
                 break;
             }
             let Some(key) = comp!(o, Mesh).map(|r| r.mesh.clone()).or(comp!(o, Terrain).map(|t| t.mesh_key())) else { continue };
-            let me = self.meshes.entry(key.clone()).or_insert_with(|| mesh::build(&key));
-            if let Some(t) = mesh::raycast(me, *m, from, dir).filter(|t| best.is_none_or(|b| *t < b.0)) {
+            let me = assets::mesh(&key);
+            if let Some(t) = mesh::raycast(&me, *m, from, dir).filter(|t| best.is_none_or(|b| *t < b.0)) {
                 best = Some((t, o.id));
             }
         }
@@ -1699,8 +1833,11 @@ impl Editor {
 
     fn project_panel(&mut self, ui: &mut Ui, io: &Io) {
         egui::Panel::left("folders").exact_size(112.0).resizable(false).frame(egui::Frame::new().fill(BG).inner_margin(4)).show(ui, |ui| {
+            if ui.add(egui::Button::new(RichText::new("Import").color(Color32::WHITE)).fill(ACCENT).min_size(vec2(104.0, 25.0))).clicked() {
+                self.import();
+            }
             ui.menu_button("+ Create", |ui| self.create_asset_menu(ui));
-            for (f, n) in [(Folder::Scenes, "Scenes"), (Folder::Scripts, "Scripts"), (Folder::Materials, "Materials"), (Folder::Prefabs, "Prefabs")] {
+            egui::ScrollArea::vertical().show(ui, |ui| for (f, n) in [(Folder::Files, "Files"), (Folder::Scenes, "Scenes"), (Folder::Scripts, "Scripts"), (Folder::Materials, "Materials"), (Folder::Prefabs, "Prefabs")] {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click());
                 if self.folder == f {
                     ui.painter().rect_filled(r, 6.0, SEL);
@@ -1710,16 +1847,21 @@ impl Editor {
                 if resp.clicked() {
                     self.folder = f;
                 }
-            }
+            });
         });
         let items: Vec<(String, Asset, Icon, Color32)> = match self.folder {
             Folder::Scenes => self.p.scenes.iter().enumerate().map(|(i, s)| (s.name.clone(), Asset::Scene(i), Icon::Scene, TXT)).collect(),
             Folder::Scripts => self.p.scripts.iter().enumerate().map(|(i, s)| (s.name.clone(), Asset::Script(i), Icon::Script, Color32::from_rgb(120, 190, 130))).collect(),
             Folder::Materials => self.p.materials.iter().enumerate().map(|(i, m)| (m.name.clone(), Asset::Material(i), Icon::Material, color(m.color))).collect(),
             Folder::Prefabs => self.p.prefabs.iter().enumerate().map(|(i, p)| (p.name.clone(), Asset::Prefab(i), Icon::Prefab, Color32::from_rgb(120, 180, 240))).collect(),
+            Folder::Files => self.p.files.iter().enumerate().map(|(i, f)| (f.name.clone(), Asset::File(i), file_icon(f.kind), tint(file_icon(f.kind)))).collect(),
         };
         egui::CentralPanel::default().frame(egui::Frame::new().fill(DARK).inner_margin(6)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                if items.is_empty() {
+                    ui.label(RichText::new("Nothing here yet. Import brings in models (GLB, glTF, FBX, OBJ, STL, PLY, DAE, 3MF), pictures, sounds, text and zip files.").color(DIM));
+                    return;
+                }
                 ui.horizontal_wrapped(|ui| {
                     for (n, a, i, c) in items {
                         let (r, resp) = ui.allocate_exact_size(vec2(80.0, 78.0), Sense::click());
@@ -1729,7 +1871,11 @@ impl Editor {
                         } else {
                             ui.painter().rect_filled(r, 8.0, BG);
                         }
-                        icon(ui.painter(), Rect::from_center_size(r.center_top() + vec2(0.0, 32.0), Vec2::splat(34.0)), i, c);
+                        let b = Rect::from_center_size(r.center_top() + vec2(0.0, 32.0), Vec2::splat(34.0));
+                        match if let Asset::File(k) = a { self.thumb(ui.ctx(), k) } else { None } {
+                            Some(t) => picture(ui, &t, b.expand(8.0)),
+                            None => icon(ui.painter(), b, i, c),
+                        }
                         clipped_text(ui, Rect::from_min_max(pos2(r.left() + 4.0, r.bottom() - 21.0), r.max - vec2(4.0, 4.0)), &n, 11.0, TXT, true);
                         if resp.clicked() {
                             self.asset = Some(a.clone());
@@ -1751,6 +1897,14 @@ impl Editor {
             Asset::Script(i) => self.open_script(*i),
             Asset::Prefab(i) => self.add_prefab(*i),
             Asset::Material(_) => {}
+            Asset::File(i) => {
+                let Some(f) = self.p.files.get(*i).cloned() else { return };
+                match f.kind {
+                    FileKind::Model => self.add_model(&f.name),
+                    FileKind::Sound => preview(&f.name),
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -1891,6 +2045,8 @@ impl Editor {
         v.extend([LightKind::Directional, LightKind::Point, LightKind::Spot].map(|k| ("Rendering", format!("{k:?} Light"), Comp::Light(Light::new(k)))));
         v.push(("Effects", "Particle System".into(), Comp::Particles(Particles::default())));
         v.push(("Effects", "Animation".into(), Comp::Animation(Animation::default())));
+        v.push(("Effects", "Model Animation".into(), Comp::Motion(Motion::default())));
+        v.push(("Audio", "Audio Source".into(), Comp::Audio(AudioSource { sound: self.names(FileKind::Sound).into_iter().next().unwrap_or_default(), ..Default::default() })));
         v.extend([UiKind::Text, UiKind::Button, UiKind::Panel, UiKind::Bar].map(|k| ("UI", format!("UI {k:?}"), Comp::Ui(UiElement::new(k)))));
         v.extend(self.p.scripts.iter().map(|s| ("Scripts", s.name.clone(), templates::script(&s.name))));
         v
@@ -1915,6 +2071,9 @@ impl Editor {
         let before = o.clone();
         let objs = self.objs();
         let mats: Vec<String> = self.p.materials.iter().map(|m| m.name.clone()).collect();
+        let (models, sounds) = (self.names(FileKind::Model), self.names(FileKind::Sound));
+        let model = comp!(o, Mesh).and_then(|m| m.mesh.strip_prefix("model:")).and_then(assets::model);
+        let mesh_key = comp!(o, Mesh).map(|m| m.mesh.clone());
         let mut parent = o.parent;
         egui::Frame::new().inner_margin(6).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1927,7 +2086,7 @@ impl Editor {
             row(ui, "Parent", |ui| {
                 let name = |p: Option<Id>| p.and_then(|p| objs.iter().find(|x| x.id == p)).map_or("None".into(), |x| x.name.clone());
                 let own = subtree(&objs, o.id);
-                egui::ComboBox::from_id_salt("parent").width(ui.available_width() - 8.0).selected_text(name(parent)).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("parent").width(ui.available_width() - 8.0).truncate().selected_text(name(parent)).show_ui(ui, |ui| {
                     ui.selectable_value(&mut parent, None, "None");
                     for x in objs.iter().filter(|x| !own.contains(&x.id)) {
                         ui.selectable_value(&mut parent, Some(x.id), &x.name);
@@ -1947,12 +2106,36 @@ impl Editor {
             let (title, ic) = (c.title(), comp_icon(c));
             let a = section(ui, (before.id, i), &title, ic, true, |ui| match c {
                 Comp::Mesh(m) => {
-                    row(ui, "Mesh", |ui| combo(ui, ("mesh", i), &mut m.mesh, mesh::PRIMITIVES.iter().map(|t| t.to_string())));
+                    row(ui, "Mesh", |ui| {
+                        let had = m.mesh.starts_with("model:");
+                        egui::ComboBox::from_id_salt(("mesh", i)).width(ui.available_width() - 8.0).truncate().selected_text(m.mesh.trim_start_matches("model:")).show_ui(ui, |ui| {
+                            for f in &models {
+                                ui.selectable_value(&mut m.mesh, format!("model:{f}"), f);
+                            }
+                            for t in mesh::PRIMITIVES {
+                                ui.selectable_value(&mut m.mesh, t.to_string(), t);
+                            }
+                        });
+                        // Models bring their own materials; shapes need one.
+                        match (had, m.mesh.starts_with("model:")) {
+                            (false, true) => m.material.clear(),
+                            (true, false) if m.material.is_empty() => m.material = "Default".into(),
+                            _ => {}
+                        }
+                    });
                     row(ui, "Material", |ui| {
-                        if ui.button("Edit").clicked() {
+                        if !m.material.is_empty() && ui.button("Edit").clicked() {
                             edit_mat = Some(m.material.clone());
                         }
-                        combo(ui, ("mat", i), &mut m.material, mats.iter().cloned());
+                        let own = m.mesh.starts_with("model:");
+                        egui::ComboBox::from_id_salt(("mat", i)).width(ui.available_width() - 8.0).truncate().selected_text(if m.material.is_empty() { "From the model" } else { &m.material }).show_ui(ui, |ui| {
+                            if own {
+                                ui.selectable_value(&mut m.material, String::new(), "From the model");
+                            }
+                            for n in &mats {
+                                ui.selectable_value(&mut m.material, n.clone(), n);
+                            }
+                        });
                     });
                     row(ui, "Tint", |ui| swatch(ui, &mut m.tint));
                     check(ui, "Cast Shadows", &mut m.shadows);
@@ -1970,6 +2153,12 @@ impl Editor {
                     check(ui, "Is Trigger", &mut c.trigger);
                     vec3(ui, "Center", &mut c.center, 0.02);
                     vec3(ui, "Size", &mut c.size, 0.02);
+                    if let Some(k) = mesh_key.as_ref().filter(|_| c.shape != Shape::Mesh) && ui.button("Fit to Mesh").clicked() {
+                        let (a, b) = assets::mesh(k).bounds();
+                        if a.is_finite() && b.is_finite() {
+                            (c.center, c.size) = ((a + b) * 0.5, (b - a).max(Vec3::splat(0.001)));
+                        }
+                    }
                     num(ui, "Friction", &mut c.friction, 0.01, 0.0..=2.0);
                     slide(ui, "Bounciness", &mut c.bounce, 0.0..=1.0);
                 }
@@ -2069,6 +2258,35 @@ impl Editor {
                     });
                     row(ui, "Material", |ui| combo(ui, ("tmat", i), &mut t.material, mats.iter().cloned()));
                 }
+                Comp::Audio(a) => {
+                    row(ui, "Sound", |ui| {
+                        if !a.sound.is_empty() && icon_button(ui, Icon::Play, false, 24.0, "Listen").clicked() {
+                            preview(&a.sound);
+                        }
+                        combo(ui, ("sound", i), &mut a.sound, sounds.iter().cloned());
+                    });
+                    if sounds.is_empty() {
+                        ui.label(RichText::new("Import a sound first, with + in the Scene.").color(DIM).size(11.0));
+                    }
+                    slide(ui, "Volume", &mut a.volume, 0.0..=2.0);
+                    slide(ui, "Pitch", &mut a.pitch, 0.25..=3.0);
+                    check(ui, "Loop", &mut a.looped);
+                    check(ui, "Play On Start", &mut a.play_on_start);
+                    check(ui, "3D Sound", &mut a.in_world);
+                    if a.in_world {
+                        num(ui, "Range", &mut a.range, 0.2, 0.5..=500.0);
+                    }
+                }
+                Comp::Motion(a) => match model.as_ref().filter(|m| !m.clips.is_empty()) {
+                    Some(m) => {
+                        row(ui, "Clip", |ui| combo(ui, ("clip", i), &mut a.clip, m.clips.iter().map(|c| c.name.clone())));
+                        num(ui, "Speed", &mut a.speed, 0.02, -10.0..=10.0);
+                        check(ui, "Loop", &mut a.looped);
+                    }
+                    None => {
+                        ui.label(RichText::new("This object needs an imported model that has animations in it.").color(DIM));
+                    }
+                },
             });
             if let Some(a) = a {
                 action = Some((i, a));
@@ -2118,6 +2336,7 @@ impl Editor {
         };
         match a {
             Asset::Material(i) if i < self.p.materials.len() => {
+                let images = self.names(FileKind::Image);
                 let m = &mut self.p.materials[i];
                 ui.heading("Material");
                 name_field(ui, &mut m.name);
@@ -2129,6 +2348,24 @@ impl Editor {
                 slide(ui, "Emission", &mut m.emission, 0.0..=3.0);
                 row(ui, "Texture", |ui| pick(ui, "tex", &mut m.texture, &Texture::ALL));
                 num(ui, "Tiling", &mut m.tiling, 0.02, 0.01..=50.0);
+                for (l, v) in [("Picture", &mut m.image), ("Bump Map", &mut m.normal_map), ("Metal Map", &mut m.metal_map), ("Glow Map", &mut m.glow_map)] {
+                    row(ui, l, |ui| {
+                        egui::ComboBox::from_id_salt(l).width(ui.available_width() - 8.0).truncate().selected_text(if v.is_empty() { "None" } else { v.as_str() }).show_ui(ui, |ui| {
+                            ui.selectable_value(v, String::new(), "None");
+                            for n in &images {
+                                ui.selectable_value(v, n.clone(), n);
+                            }
+                        });
+                    });
+                }
+                row(ui, "Glow Color", |ui| swatch(ui, &mut m.glow));
+                check(ui, "See-through", &mut m.blend);
+                if m.blend {
+                    slide(ui, "Opacity", &mut m.opacity, 0.0..=1.0);
+                } else {
+                    slide(ui, "Cut Out", &mut m.cutoff, 0.0..=1.0);
+                }
+                check(ui, "Ignore Light", &mut m.unlit);
                 ui.add_space(6.0);
                 if self.p.materials.len() > 1 && ui.button("Delete Material").clicked() {
                     self.p.materials.remove(i);
@@ -2192,6 +2429,69 @@ impl Editor {
                     self.open_scene(0);
                 } else if ui.button("Lighting Settings").clicked() {
                     self.win = Some(Win::Lighting);
+                }
+            }
+            Asset::File(i) if i < self.p.files.len() => {
+                let f = self.p.files[i].clone();
+                ui.heading(format!("{:?}", f.kind));
+                ui.label(RichText::new(&f.name).color(Color32::WHITE));
+                ui.label(&f.note);
+                ui.add_space(6.0);
+                match f.kind {
+                    FileKind::Model => {
+                        if ui.button("Add to Scene").clicked() {
+                            return self.add_model(&f.name);
+                        }
+                    }
+                    FileKind::Image => {
+                        if let Some(t) = self.thumb(ui.ctx(), i) {
+                            let w = ui.available_width();
+                            let (r, _) = ui.allocate_exact_size(vec2(w, w.min(180.0)), Sense::hover());
+                            picture(ui, &t, r);
+                        }
+                        if ui.button("Make Material").clicked() {
+                            let stem = f.name.rsplit_once('.').map_or(f.name.as_str(), |n| n.0);
+                            let name = unique(stem, |n| self.p.materials.iter().any(|m| m.name == n));
+                            self.p.materials.push(Material { image: f.name.clone(), color: [1.0; 3], smoothness: 0.3, ..Material::new(&name, [1.0; 3], 0.0, 0.3, Texture::None) });
+                            self.folder = Folder::Materials;
+                            self.asset = Some(Asset::Material(self.p.materials.len() - 1));
+                            return;
+                        }
+                    }
+                    FileKind::Sound => {
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+                        ui.painter().rect_filled(r, 8.0, DARK);
+                        if let Some(c) = assets::sound(&f.name) {
+                            let n = (r.width() / 3.0) as usize;
+                            for (k, v) in c.wave(n).into_iter().enumerate() {
+                                let x = r.left() + 2.0 + k as f32 * 3.0;
+                                ui.painter().vline(x, egui::Rangef::point(r.center().y).expand(1.0 + v * 24.0), Stroke::new(2.0, tint(Icon::Sound)));
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Listen").clicked() {
+                                preview(&f.name);
+                            }
+                            if ui.button("Stop").clicked() {
+                                audio::stop_all();
+                            }
+                            if ui.button("Add to Scene").clicked() {
+                                let title = f.name.rsplit_once('.').map_or(f.name.clone(), |n| n.0.into());
+                                self.create(None, |b| { b.add(&title, [0.0; 3], vec![Comp::Audio(AudioSource { sound: f.name.clone(), ..Default::default() })]); });
+                            }
+                        });
+                        ui.label(RichText::new(format!("In a script: play_sound({:?})", f.name.rsplit_once('.').map_or(f.name.as_str(), |n| n.0))).color(DIM).size(11.0));
+                    }
+                    FileKind::Text => {
+                        if let Some(t) = assets::text(&f.name) {
+                            ui.add(egui::Label::new(RichText::new(t.chars().take(4000).collect::<String>()).monospace().size(11.0)));
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+                if ui.button("Delete File").clicked() {
+                    self.p.files.remove(i);
+                    self.asset = None;
                 }
             }
             _ => self.asset = None,
@@ -2460,10 +2760,33 @@ fn comp_icon(c: &Comp) -> Icon {
         Comp::Animation(_) => Icon::Animation,
         Comp::Ui(_) => Icon::Ui,
         Comp::Terrain(_) => Icon::Terrain,
+        Comp::Audio(_) => Icon::Sound,
+        Comp::Motion(_) => Icon::Animation,
+    }
+}
+fn file_icon(k: FileKind) -> Icon {
+    match k {
+        FileKind::Model => Icon::Cube,
+        FileKind::Image => Icon::Image,
+        FileKind::Sound => Icon::Sound,
+        FileKind::Text => Icon::Script,
+    }
+}
+/// Draws a picture as large as fits into `r`, without stretching it.
+fn picture(ui: &Ui, t: &egui::TextureHandle, r: Rect) {
+    let s = t.resolution_vec2();
+    let q = Rect::from_center_size(r.center(), s * (r.width() / s.x).min(r.height() / s.y));
+    ui.painter().image(t.id(), q, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+}
+/// Plays a sound file once, to hear what it is.
+fn preview(name: &str) {
+    audio::stop_all();
+    if let Some(c) = assets::sound(name) {
+        audio::play(c, 1.0, 1.0, false, None, None);
     }
 }
 fn object_icon(o: &Object) -> Icon {
-    for want in [Icon::Camera, Icon::Light, Icon::Particles, Icon::Ui, Icon::Terrain, Icon::Cube] {
+    for want in [Icon::Camera, Icon::Light, Icon::Particles, Icon::Ui, Icon::Terrain, Icon::Cube, Icon::Sound] {
         if o.comps.iter().any(|c| comp_icon(c) == want) {
             return want;
         }
@@ -2576,14 +2899,14 @@ fn vec2_row(ui: &mut Ui, l: &str, v: &mut [f32; 2], speed: f32) {
     axes_row(ui, l, v, speed);
 }
 fn combo(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug + Copy, v: &mut String, items: impl Iterator<Item = String>) {
-    egui::ComboBox::from_id_salt(id).width(ui.available_width() - 8.0).selected_text(v.clone()).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).width(ui.available_width() - 8.0).truncate().selected_text(v.clone()).show_ui(ui, |ui| {
         for i in items {
             ui.selectable_value(v, i.clone(), i);
         }
     });
 }
 fn pick<T: PartialEq + Copy + std::fmt::Debug>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug + Copy, v: &mut T, items: &[T]) {
-    egui::ComboBox::from_id_salt(id).width(ui.available_width() - 8.0).selected_text(format!("{v:?}")).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).width(ui.available_width() - 8.0).truncate().selected_text(format!("{v:?}")).show_ui(ui, |ui| {
         for i in items {
             ui.selectable_value(v, *i, format!("{i:?}"));
         }

@@ -1,6 +1,6 @@
 //! Play mode: physics, scripting, animation and particles.
 use crate::comp;
-use crate::mesh;
+use crate::{assets, audio};
 use crate::render::Dot;
 use crate::scene::*;
 use glam::{Mat4, Quat, Vec3};
@@ -85,7 +85,7 @@ fn shape(o: &Object, c: &Collider, s: Vec3, dynamic: bool) -> Option<ColliderBui
         }
         Shape::Mesh => {
             let key = comp!(o, Terrain).map(|t| t.mesh_key()).or(comp!(o, Mesh).map(|m| m.mesh.clone()))?;
-            let m = mesh::build(&key);
+            let m = assets::mesh(&key);
             let pts: Vec<Vec3> = m.pos.iter().map(|p| *p * s * c.size).collect();
             if dynamic {
                 ColliderBuilder::convex_hull(&pts)?
@@ -329,6 +329,37 @@ impl World {
             }
         }
     }
+    fn sound(&mut self, name: &str, volume: f32, at: Option<Vec3>) {
+        match assets::sound(name) {
+            Some(c) => audio::play(c, volume, 1.0, false, at.map(|p| (p, 40.0)), None),
+            None => {
+                let s = self.script.clone();
+                push_log(&mut self.logs, Level::Error, format!("There is no sound called \"{name}\". Import it in the Project panel."), &s, 0);
+            }
+        }
+    }
+    fn start_sound(&mut self, id: Id) {
+        let at = self.w(id).w_axis.truncate();
+        let Some(a) = self.o(id).and_then(|o| comp!(o, Audio)).cloned() else { return };
+        if !a.sound.is_empty() && !audio::start(id, &a, at) {
+            push_log(&mut self.logs, Level::Error, format!("The sound \"{}\" is not in this project.", a.sound), "", 0);
+        }
+    }
+    /// Starts another animation on an object, or on the first animated model inside it.
+    fn animate(&mut self, id: Id, clip: &str) {
+        for i in subtree(&self.objs, id) {
+            let Some(o) = self.o(i) else { continue };
+            if comp!(o, Motion).is_none() && comp!(o, Mesh).is_some_and(|m| m.mesh.starts_with("model:")) {
+                o.comps.push(Comp::Motion(Motion::default()));
+            }
+            if let Some(m) = comp!(mut o, Motion) {
+                if m.clip != clip {
+                    (m.clip, m.time) = (clip.into(), 0.0);
+                }
+                return;
+            }
+        }
+    }
     fn rnd(&mut self) -> f32 {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
         (self.seed >> 8) as f32 / 16777216.0
@@ -495,6 +526,16 @@ fn engine(w: &Rc<RefCell<World>>) -> Engine {
     reg!(e, w, "set_color", |w, r: Dynamic, g: Dynamic, b: Dynamic| { let c = w.cur; if let Some(m) = w.o(c).and_then(|o| comp!(mut o, Mesh)) { m.tint = [n(r), n(g), n(b)] } });
     reg!(e, w, "set_text", |w, s: &str, t: Dynamic| { let i = w.find(s); if let Some(u) = w.o(i).and_then(|o| comp!(mut o, Ui)) { u.text = t.to_string() } });
     reg!(e, w, "set_value", |w, s: &str, t: Dynamic| { let i = w.find(s); if let Some(u) = w.o(i).and_then(|o| comp!(mut o, Ui)) { u.value = n(t) } });
+    reg!(e, w, "play_sound", |w, s: &str| w.sound(s, 1.0, None));
+    reg!(e, w, "play_sound", |w, s: &str, v: Dynamic| w.sound(s, n(v), None));
+    reg!(e, w, "play_sound_at", |w, s: &str, p: Vec3| w.sound(s, 1.0, Some(p)));
+    reg!(e, w, "start_sound", |w| w.start_sound(w.cur));
+    reg!(e, w, "stop_sound", |w| audio::stop(w.cur));
+    reg!(e, w, "sound_playing", |w| audio::playing(w.cur));
+    reg!(e, w, "set_volume", |w, v: Dynamic| { let c = w.cur; if let Some(a) = w.o(c).and_then(|o| comp!(mut o, Audio)) { a.volume = n(v) } });
+    reg!(e, w, "set_pitch", |w, v: Dynamic| { let c = w.cur; if let Some(a) = w.o(c).and_then(|o| comp!(mut o, Audio)) { a.pitch = n(v) } });
+    reg!(e, w, "play_animation", |w, s: &str| w.animate(w.cur, s));
+    reg!(e, w, "play_animation_of", |w, i: i64, s: &str| w.animate(i as Id, s));
     reg!(e, w, "get_global", |w, s: &str| w.globals.get(s).cloned().unwrap_or(Dynamic::from(0_i64)));
     reg!(e, w, "set_global", |w, s: &str, v: Dynamic| { w.globals.insert(s.into(), v); });
     reg!(e, w, "load_scene", |w, s: &str| w.load = Some(s.into()));
@@ -603,10 +644,13 @@ impl Game {
     }
 
     fn adopt(&mut self) {
-        let mut new = vec![];
+        let (mut new, mut loud) = (vec![], vec![]);
         for o in &self.w.borrow().objs {
             if !self.known.insert(o.id) {
                 continue;
+            }
+            if comp!(o, Audio).is_some_and(|a| a.play_on_start) {
+                loud.push(o.id);
             }
             for c in &o.comps {
                 let Comp::Script(s) = c else { continue };
@@ -627,6 +671,25 @@ impl Game {
             }
         }
         self.insts.extend(new);
+        let mut w = self.w.borrow_mut();
+        for id in loud {
+            if w.ix.get(&id).is_some_and(|&i| world_of(&w.objs, &w.ix, i).1) {
+                w.start_sound(id);
+            }
+        }
+    }
+    /// Moves sounds with their objects and the ears with the camera.
+    fn hear(&self) {
+        let w = self.w.borrow();
+        if let Some((m, _)) = w.camera() {
+            audio::listen(m.w_axis.truncate(), m.x_axis.truncate().normalize_or_zero());
+        }
+        audio::keep(|id| w.ix.get(&id).is_some_and(|&i| world_of(&w.objs, &w.ix, i).1));
+        for o in &w.objs {
+            if let Some(a) = comp!(o, Audio) {
+                audio::follow(o.id, a, w.w(o.id).w_axis.truncate());
+            }
+        }
     }
 
     fn bury(&mut self) {
@@ -651,6 +714,9 @@ impl Game {
             w.time += dt;
             let t = w.time;
             for o in &mut w.objs {
+                if let Some(m) = comp!(mut o, Motion) {
+                    m.time += dt * m.speed;
+                }
                 if let Some(k) = comp!(o, Animation).and_then(|a| a.sample(t * a.speed)) {
                     (o.pos, o.rot, o.scale) = (k.pos, k.rot, k.scale);
                 }
@@ -691,6 +757,7 @@ impl Game {
         }
         self.bury();
         self.dots = self.sim.tick(&self.w.borrow().objs, None, dt);
+        self.hear();
         let load = self.w.borrow_mut().load.take();
         if let Some(name) = load {
             match self.project.scenes.iter().position(|s| s.name == name) {
@@ -698,6 +765,7 @@ impl Game {
                     let (logs, globals) = { let mut w = self.w.borrow_mut(); (std::mem::take(&mut w.logs), std::mem::take(&mut w.globals)) };
                     let p = self.project.clone();
                     // Scripts hold a handle to the old world, so start a fresh game.
+                    audio::stop_all();
                     *self = Game::new(&p, i);
                     let mut w = self.w.borrow_mut();
                     w.globals = globals;
@@ -788,6 +856,29 @@ mod tests {
         }
         assert_eq!(count(&g), before - 1);
         assert_eq!(errors(&g), Vec::<String>::new());
+    }
+
+    #[test]
+    fn sounds_and_model_animations_play() {
+        let _turn = assets::TURN.lock();
+        let e = assets::epoch();
+        let wav = crate::audio::tests::wav(8000, &[1000; 8000]);
+        assets::load("Beep.wav", FileKind::Sound, wav, e).unwrap();
+        let mut p = templates::create("t", "Bean World");
+        p.scripts.push(Script { name: "Noise".into(), code: "fn start() { play_sound(\"beep\", 0.5); start_sound(); play_animation(\"Run\"); play_sound(\"nope\"); }".into() });
+        let mut o = Object::new(77_000, "Radio");
+        o.comps = vec![templates::renderer("model:x.glb", ""), Comp::Audio(AudioSource { sound: "Beep.wav".into(), play_on_start: false, looped: true, ..Default::default() }), templates::script("Noise")];
+        p.scenes[0].objects.push(o);
+        let mut g = Game::new(&p, 0);
+        g.tick(0.016, Input::default());
+        g.tick(0.016, Input::default());
+        assert!(crate::audio::playing(77_000));
+        assert!(comp!(g.w.borrow().objs.iter().find(|o| o.id == 77_000).unwrap(), Motion).is_some_and(|m| m.clip == "Run" && m.time > 0.0));
+        assert!(errors(&g).len() == 1 && errors(&g)[0].contains("nope"), "{:?}", errors(&g));
+        g.w.borrow_mut().dead.push(77_000);
+        g.tick(0.016, Input::default());
+        assert!(!crate::audio::playing(77_000), "silent once it is gone");
+        crate::audio::stop_all();
     }
 
     #[test]
