@@ -205,6 +205,9 @@ impl Live {
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(raw, |ui| app.frame(ui));
         self.app.after(&mut out);
+        // Asked for before the frame, this could be dropped.
+        #[cfg(feature = "taps")]
+        self.ctx.request_repaint_after(Duration::from_millis(100));
         self.state.handle_platform_output(&self.window, out.platform_output);
         let shapes = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         self.painter.clear(self.surface.size, self.back);
@@ -248,7 +251,7 @@ impl ApplicationHandler<Instant> for Host {
         let Some(l) = self.live.as_mut().filter(|_| self.awake) else {
             return el.set_control_flow(ControlFlow::Wait);
         };
-        // Draw here instead of asking the system for a redraw: asked this late, it waits for the next touch.
+        // Draw here, without a detour through the system's own redraw requests.
         if self.due.is_some_and(|t| t <= Instant::now() + Duration::from_millis(2)) {
             self.due = None;
             l.draw();
@@ -292,7 +295,6 @@ mod taps {
     impl Taps {
         pub fn press(&mut self, ctx: &egui::Context, raw: &mut RawInput) {
             let now = raw.time.unwrap_or_default();
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
             let Some(t) = self.0.iter_mut().find(|t| t.3 < 2 && now >= t.0 + t.3 as f64 * 0.12) else { return };
             let (pos, down) = (pos2(t.1, t.2), t.3 == 0);
             t.3 += 1;
