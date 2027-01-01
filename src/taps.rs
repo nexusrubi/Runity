@@ -1,7 +1,7 @@
 //! Presses the places listed in SNAKE_TAPS ("seconds,x,y;…", in the app's own units), for the simulator test.
 use egui::{Event, Modifiers, PointerButton, RawInput, TouchDeviceId, TouchId, TouchPhase, pos2};
 
-/// Frames between two taps, so that a new screen is laid out before the next one.
+/// Frames before each tap, so that there is a screen to tap on.
 const GAP: u32 = 3;
 
 pub struct Taps {
@@ -17,7 +17,7 @@ impl Default for Taps {
             let v: Vec<f64> = t.split(',').filter_map(|n| n.parse().ok()).collect();
             (v.len() == 3).then(|| (v[0], v[1] as f32, v[2] as f32))
         };
-        Self { left: s.split(';').filter_map(one).collect(), wait: 0, was: "" }
+        Self { left: s.split(';').filter_map(one).collect(), wait: GAP, was: "" }
     }
 }
 
