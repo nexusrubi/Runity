@@ -106,13 +106,22 @@ pub fn pick() -> Result<(), String> {
         let root: Option<Retained<AnyObject>> = windows.iter().find_map(|w| msg_send![&w, rootViewController]);
         let root = root.ok_or_else(no)?;
         let _: () = msg_send![&root, presentViewController: &*picker, animated: true, completion: std::ptr::null::<AnyObject>()];
-        #[cfg(feature = "taps")]
-        {
-            let shown: Option<Retained<AnyObject>> = msg_send![&root, presentedViewController];
-            eprintln!("picker {}", if shown.is_some() { "open" } else { "missing" });
-        }
     }
     Ok(())
+}
+
+/// True while the picker, or anything else, covers the app.
+#[cfg(feature = "taps")]
+fn covered() -> bool {
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(UIApplication), sharedApplication];
+        let windows: Retained<NSArray<AnyObject>> = msg_send![&app, windows];
+        let root: Option<Retained<AnyObject>> = windows.iter().find_map(|w| msg_send![&w, rootViewController]);
+        root.is_some_and(|r| {
+            let shown: Option<Retained<AnyObject>> = msg_send![&r, presentedViewController];
+            shown.is_some()
+        })
+    }
 }
 
 /// The OpenGL surface: a layer on top of the window's view, and the framebuffer that shows on it.
@@ -263,7 +272,7 @@ impl Live {
         let mut raw = self.state.take_egui_input(&self.window);
         raw.safe_area_insets = Some(self.notch());
         #[cfg(feature = "taps")]
-        self.taps.press(&mut raw, self.app.screen());
+        self.taps.press(&mut raw, if covered() { "picker" } else { self.app.screen() });
         self.app.before(&self.ctx, &mut raw);
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(raw, |ui| app.frame(ui));

@@ -26,7 +26,7 @@ xcrun simctl spawn $ID launchctl list | grep com.snakeengine.editor || { echo "T
 [ $WANT = 0 ] || [ "$(grep -c "^tap" $OUT/log.txt)" = $WANT ] || { echo "Not every tap happened, so the app may be stuck."; exit 1; }
 # Taps alone prove nothing: the app must have gone through these screens.
 if [ -n "${EXPECT:-}" ]; then
-  GOT=$(sed -n 's/^screen //p; s/^picker /picker-/p' $OUT/log.txt | xargs)
+  GOT=$(sed -n 's/^screen //p' $OUT/log.txt | tr -d '\r' | xargs)
   [ "$GOT" = "$EXPECT" ] || { echo "Expected the screens '$EXPECT' but got '$GOT'."; exit 1; }
 fi
 if grep -q "^ERROR\|panicked" $OUT/log.txt; then echo "The app reported an error."; exit 1; fi
